@@ -5,6 +5,7 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { ProductImportValidationReport, ProductImportResult } from '@/lib/types';
 import { validateProductImport, parseImportContent } from '@/lib/productImportEngine';
+import { getAdminAuthHeaders } from '@/lib/auth-context';
 import {
   UploadSimple,
   FileCode,
@@ -102,7 +103,10 @@ export function ProductImportModal({
     try {
       const res = await fetch(`/api/admin/products?dryRun=${dryRunParam}&mode=${mode}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(await getAdminAuthHeaders()),
+        },
         body: JSON.stringify(parsedProducts),
       });
 

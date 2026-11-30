@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Modal } from '@/components/ui/Modal';
 import { moveArrayItem } from '@/lib/utils';
+import { getAdminAuthHeaders } from '@/lib/auth-context';
 import { convertAndOptimizeImage } from '@/lib/image-optimizer';
 import {
   Layout,
@@ -228,6 +229,7 @@ export function SectionManager({
 
       const response = await fetch('/api/upload', {
         method: 'POST',
+        headers: await getAdminAuthHeaders(),
         body: formData,
       });
 

@@ -195,8 +195,9 @@ export function ArtworkGuideManager({ initialGuides = [], onRefreshData }: Artwo
       );
       showNotification(`Guide "${guide.title}" is now ${updatedStatus ? 'LIVE on Storefront' : 'Hidden as Draft'}.`);
       if (onRefreshData) onRefreshData();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to toggle status:', err);
+      alert(`Failed to update artwork guide status: ${err?.message || 'Firestore permission error'}`);
     }
   };
 
@@ -208,8 +209,9 @@ export function ArtworkGuideManager({ initialGuides = [], onRefreshData }: Artwo
       setDeleteConfirmId(null);
       showNotification('Artwork guide successfully removed.');
       if (onRefreshData) onRefreshData();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to delete guide:', err);
+      alert(`Failed to delete artwork guide: ${err?.message || 'Firestore permission error'}`);
     }
   };
 

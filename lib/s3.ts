@@ -114,23 +114,17 @@ export async function uploadBufferToS3(params: {
   buffer: Buffer;
   fileName: string;
   contentType: string;
+  key?: string;
 }): Promise<UploadResult> {
   const config = getS3Config();
   const s3 = getS3Client();
 
   const timestamp = Date.now();
   const randomSuffix = Math.random().toString(36).substring(2, 8);
-
-  const extMatch = params.fileName.match(/\.([a-zA-Z0-9]+)$/);
-  const ext = extMatch ? extMatch[1].toLowerCase() : 'jpg';
-
-  const baseName = params.fileName
-    .replace(/\.[^/.]+$/, '')
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .substring(0, 60);
+  const { baseName, ext } = sanitizeS3BaseName(params.fileName);
 
   // Requirement: In S3 bucket create a folder named "Print Today" under which all pictures will be uploaded
-  const s3Key = `Print Today/${timestamp}-${randomSuffix}-${baseName}.${ext}`;
+  const s3Key = params.key || `Print Today/${timestamp}-${randomSuffix}-${baseName}.${ext}`;
 
   const command = new PutObjectCommand({
     Bucket: config.bucketName,
@@ -164,6 +158,35 @@ export async function uploadBufferToS3(params: {
   };
 }
 
+export function sanitizeS3BaseName(fileName: string): { baseName: string; ext: string } {
+  const justName = fileName.split(/[\\/]/).pop() || 'file';
+  const extMatch = justName.match(/\.([a-zA-Z0-9]+)$/);
+  const ext = extMatch ? extMatch[1].toLowerCase() : 'bin';
+  const baseName =
+    justName
+      .replace(/\.[^/.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .substring(0, 60) || 'upload';
+  return { baseName, ext };
+}
+
+/**
+ * Builds a fixed server-controlled S3 key under `orders/YYYY/MM/<uuid>-<name>.<ext>`.
+ * Never trusts client-supplied folder paths or keys.
+ */
+export function buildOrderS3Key(fileName: string): string {
+  const now = new Date();
+  const year = String(now.getUTCFullYear());
+  const month = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const uuid =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const { baseName, ext } = sanitizeS3BaseName(fileName);
+  return `orders/${year}/${month}/${uuid}-${baseName}.${ext}`;
+}
+
 /**
  * Creates a presigned PUT upload URL so the browser can upload files directly to S3 up to 50MB.
  * Keeps bucket private and bypasses Vercel 4.5MB request body limit.
@@ -183,17 +206,13 @@ export async function createPresignedUploadUrl(params: {
 
   const timestamp = Date.now();
   const randomSuffix = Math.random().toString(36).substring(2, 8);
+  const { baseName, ext } = sanitizeS3BaseName(params.fileName);
 
-  const extMatch = params.fileName.match(/\.([a-zA-Z0-9]+)$/);
-  const ext = extMatch ? extMatch[1].toLowerCase() : 'pdf';
-
-  const baseName = params.fileName
-    .replace(/\.[^/.]+$/, '')
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .substring(0, 60);
-
-  const folder = params.folder || 'UploadOrders';
-  const key = `${folder}/${timestamp}-${randomSuffix}-${baseName}.${ext}`;
+  const safeFolder = (params.folder || 'UploadOrders').replace(/[^a-zA-Z0-9_/-]/g, '');
+  const key =
+    safeFolder === 'orders'
+      ? buildOrderS3Key(params.fileName)
+      : `${safeFolder || 'UploadOrders'}/${timestamp}-${randomSuffix}-${baseName}.${ext}`;
 
   // Presigned PUT URL for browser direct upload (valid for 15 minutes)
   const putCommand = new PutObjectCommand({

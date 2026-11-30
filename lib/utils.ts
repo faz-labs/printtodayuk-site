@@ -52,6 +52,32 @@ export function isValidUrl(urlString?: string): boolean {
   }
 }
 
+/**
+ * Strips all keys with `undefined` values recursively so Firestore never throws:
+ * "unsupported field value: undefined found in field ..."
+ */
+export function cleanFirestoreData<T extends Record<string, any>>(obj: T): T {
+  const result: any = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value === undefined) {
+      continue;
+    } else if (Array.isArray(value)) {
+      result[key] = value
+        .filter((item) => item !== undefined)
+        .map((item) =>
+          item !== null && typeof item === 'object' && !Array.isArray(item)
+            ? cleanFirestoreData(item)
+            : item
+        );
+    } else if (value !== null && typeof value === 'object') {
+      result[key] = cleanFirestoreData(value);
+    } else {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
 /** Normalizes and validates user-pasted transfer URLs (auto-prepending https:// if omitted). */
 export function normalizeTransferUrl(raw?: string): { valid: boolean; url: string } {
   const trimmed = (raw || '').trim();

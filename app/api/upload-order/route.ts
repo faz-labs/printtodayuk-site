@@ -1,18 +1,80 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { submitInquiry } from '@/lib/db';
+import { submitInquiry } from '@/lib/db.server';
 import { sendUploadOrderEmail } from '@/lib/email';
-import { downloadBufferFromS3 } from '@/lib/s3';
+import { buildOrderS3Key, getS3Config, uploadBufferToS3 } from '@/lib/s3';
+import { checkRateLimit } from '@/lib/adminAuth';
 import { normalizeTransferUrl } from '@/lib/utils';
 
 export const dynamic = 'force-dynamic';
 
+const MAX_ORDER_FILE_BYTES = 50 * 1024 * 1024; // 50 MB
+const ALLOWED_ARTWORK_EXTENSIONS = new Set([
+  'pdf',
+  'jpg',
+  'jpeg',
+  'png',
+  'ai',
+  'eps',
+  'tiff',
+  'tif',
+  'zip',
+]);
+const ALLOWED_ARTWORK_MIME_TYPES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/tiff',
+  'application/postscript',
+  'application/illustrator',
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/octet-stream',
+]);
+
+function validateArtworkFile(file: File): { valid: boolean; error?: string } {
+  if (file.size > MAX_ORDER_FILE_BYTES) {
+    return {
+      valid: false,
+      error: 'Artwork file exceeds the 50 MB limit. Please upload via WeTransfer and paste the link instead.',
+    };
+  }
+
+  const extMatch = file.name.match(/\.([a-zA-Z0-9]+)$/);
+  const ext = extMatch ? extMatch[1].toLowerCase() : '';
+  if (!ext || !ALLOWED_ARTWORK_EXTENSIONS.has(ext)) {
+    return {
+      valid: false,
+      error: `Unsupported artwork file type ".${ext}". Allowed: PDF, JPG, PNG, AI, EPS, TIFF, or ZIP.`,
+    };
+  }
+
+  const mime = (file.type || '').toLowerCase().trim();
+  if (mime && !ALLOWED_ARTWORK_MIME_TYPES.has(mime)) {
+    return {
+      valid: false,
+      error: `Unsupported content type "${mime}". Allowed: PDF, JPG, PNG, AI, EPS, TIFF, or ZIP.`,
+    };
+  }
+
+  return { valid: true };
+}
+
 /**
  * POST /api/upload-order
- * Receives customer order details and WeTransfer artwork link.
- * Records inquiry in Firestore for CMS dashboard and dispatches notification email
- * to artwork@printtodayuk.com from printtodayuk@gmail.com with customer email for communication.
+ * Receives customer order details and WeTransfer artwork link (or validated direct artwork upload).
+ * Rate-limited customer-facing endpoint using Admin SDK for Firestore persistence
+ * and fixed server-generated `orders/YYYY/MM/<uuid>-<name>` keys if S3 upload is used.
  */
 export async function POST(req: NextRequest) {
+  const rateLimit = await checkRateLimit(req, { bucket: 'upload_order' });
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many submissions. Please wait a minute and try again.' },
+      { status: 429 }
+    );
+  }
+
   try {
     const contentType = req.headers.get('content-type') || '';
 
@@ -27,48 +89,76 @@ export async function POST(req: NextRequest) {
     let weTransferUrl = '';
     let fileName = '';
     let fileSize = 0;
-    let fileKey = '';
-    let fileUrl = '';
     let fileBuffer: Buffer | undefined;
+    let uploadedFileUrl = '';
 
     if (contentType.includes('application/json')) {
       const body = await req.json();
-      name = body.name?.trim() || '';
-      phone = body.phone?.trim() || '';
-      email = body.email?.trim() || '';
-      product = body.product?.trim() || '';
+      name = body.name?.trim().slice(0, 120) || '';
+      phone = body.phone?.trim().slice(0, 40) || '';
+      email = body.email?.trim().slice(0, 200) || '';
+      product = body.product?.trim().slice(0, 200) || '';
       quantity = body.quantity || '';
-      deliveryOption = body.deliveryOption?.trim() || '';
-      urgency = body.urgency?.trim() || '';
-      notes = body.notes?.trim() || '';
-      weTransferUrl = body.weTransferUrl?.trim() || body.downloadUrl?.trim() || body.fileUrl?.trim() || '';
-      fileName = body.fileName?.trim() || (weTransferUrl ? 'WeTransfer Artwork Link' : '');
+      deliveryOption = body.deliveryOption?.trim().slice(0, 200) || '';
+      urgency = body.urgency?.trim().slice(0, 100) || '';
+      notes = body.notes?.trim().slice(0, 4000) || '';
+      weTransferUrl =
+        body.weTransferUrl?.trim() ||
+        body.downloadUrl?.trim() ||
+        body.fileUrl?.trim() ||
+        '';
+      fileName = body.fileName?.trim().slice(0, 200) || (weTransferUrl ? 'WeTransfer Artwork Link' : '');
       fileSize = Number(body.fileSize) || 0;
-      fileKey = body.fileKey?.trim() || '';
-      fileUrl = weTransferUrl || body.fileUrl?.trim() || body.downloadUrl?.trim() || '';
     } else if (contentType.includes('multipart/form-data')) {
-      // Fallback multipart handler
       const formData = await req.formData();
-      name = String(formData.get('name') || '').trim();
-      phone = String(formData.get('phone') || '').trim();
-      email = String(formData.get('email') || '').trim();
-      product = String(formData.get('product') || '').trim();
-      quantity = String(formData.get('quantity') || '').trim();
-      deliveryOption = String(formData.get('deliveryOption') || '').trim();
-      urgency = String(formData.get('urgency') || '').trim();
-      notes = String(formData.get('notes') || '').trim();
-      weTransferUrl = String(formData.get('weTransferUrl') || formData.get('fileUrl') || formData.get('downloadUrl') || '').trim();
-      fileUrl = weTransferUrl || String(formData.get('fileUrl') || '').trim();
-      fileKey = String(formData.get('fileKey') || '').trim();
+      name = String(formData.get('name') || '').trim().slice(0, 120);
+      phone = String(formData.get('phone') || '').trim().slice(0, 40);
+      email = String(formData.get('email') || '').trim().slice(0, 200);
+      product = String(formData.get('product') || '').trim().slice(0, 200);
+      quantity = String(formData.get('quantity') || '').trim().slice(0, 50);
+      deliveryOption = String(formData.get('deliveryOption') || '').trim().slice(0, 200);
+      urgency = String(formData.get('urgency') || '').trim().slice(0, 100);
+      notes = String(formData.get('notes') || '').trim().slice(0, 4000);
+      weTransferUrl = String(
+        formData.get('weTransferUrl') || formData.get('fileUrl') || formData.get('downloadUrl') || ''
+      ).trim();
 
       const rawFile = formData.get('file');
       if (rawFile instanceof File && rawFile.size > 0) {
+        const validation = validateArtworkFile(rawFile);
+        if (!validation.valid) {
+          return NextResponse.json({ error: validation.error }, { status: 400 });
+        }
+
         fileName = rawFile.name;
         fileSize = rawFile.size;
         const arrayBuf = await rawFile.arrayBuffer();
-        fileBuffer = Buffer.from(arrayBuf);
+        const buf = Buffer.from(arrayBuf);
+        if (rawFile.size <= 10 * 1024 * 1024) {
+          fileBuffer = buf;
+        }
+
+        // Upload under fixed server-generated key prefix `orders/YYYY/MM/<uuid>-<name>`
+        const s3Config = getS3Config();
+        if (s3Config.isConfigured) {
+          try {
+            const uploaded = await uploadBufferToS3({
+              buffer: buf,
+              fileName: rawFile.name,
+              contentType: rawFile.type || 'application/octet-stream',
+              key: buildOrderS3Key(rawFile.name),
+            });
+            uploadedFileUrl = uploaded.url;
+          } catch (s3Err) {
+            console.warn('S3 order upload skipped, continuing with email attachment/details:', s3Err);
+          }
+        }
       } else {
-        fileName = String(formData.get('fileName') || (weTransferUrl ? 'WeTransfer Artwork Link' : '')).trim();
+        fileName = String(
+          formData.get('fileName') || (weTransferUrl ? 'WeTransfer Artwork Link' : '')
+        )
+          .trim()
+          .slice(0, 200);
         fileSize = Number(formData.get('fileSize')) || 0;
       }
     } else {
@@ -78,7 +168,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Validation
+    // Required field validation
     if (!name) {
       return NextResponse.json({ error: 'Please provide your full name.' }, { status: 400 });
     }
@@ -86,7 +176,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Please provide a contact phone number.' }, { status: 400 });
     }
     if (!email || !email.includes('@')) {
-      return NextResponse.json({ error: 'Please provide a valid email address so our team can communicate with you.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Please provide a valid email address so our team can communicate with you.' },
+        { status: 400 }
+      );
     }
     if (!product) {
       return NextResponse.json({ error: 'Please specify the product you want printed.' }, { status: 400 });
@@ -94,41 +187,37 @@ export async function POST(req: NextRequest) {
     if (!quantity) {
       return NextResponse.json({ error: 'Please provide the quantity needed.' }, { status: 400 });
     }
-    if (!weTransferUrl && !fileName && !fileUrl) {
-      return NextResponse.json({ error: 'Please provide your WeTransfer artwork download link.' }, { status: 400 });
+    if (!weTransferUrl && !fileName && !uploadedFileUrl) {
+      return NextResponse.json(
+        { error: 'Please provide your WeTransfer artwork download link.' },
+        { status: 400 }
+      );
     }
 
-    let normalizedLink = fileUrl || weTransferUrl;
+    let normalizedLink = uploadedFileUrl || '';
     if (weTransferUrl) {
       const linkCheck = normalizeTransferUrl(weTransferUrl);
       if (!linkCheck.valid) {
         return NextResponse.json(
-          { error: 'Please enter a valid WeTransfer link (e.g. https://we.tl/... or https://wetransfer.com/...).' },
+          {
+            error:
+              'Please enter a valid WeTransfer link (e.g. https://we.tl/... or https://wetransfer.com/...).',
+          },
           { status: 400 }
         );
       }
       normalizedLink = linkCheck.url;
     }
 
-    // Optional legacy: download file buffer if S3 key is present
-    if (!fileBuffer && fileKey && fileSize > 0 && fileSize <= 10 * 1024 * 1024) {
-      try {
-        const downloaded = await downloadBufferFromS3(fileKey);
-        if (downloaded) {
-          fileBuffer = downloaded;
-        }
-      } catch (dlErr) {
-        console.warn('Could not download buffer for email attachment, will provide download link only:', dlErr);
-      }
-    }
-
-    // 1. Record inquiry in Firestore for CMS Leads & Quotes Inbox
+    // 1. Record inquiry in Firestore via Admin SDK for CMS Leads & Quotes Inbox
     let inquiryId: string | undefined;
     try {
       const dbRes = await submitInquiry({
+        type: 'quote',
         name,
         email,
         phone,
+        productTitle: product,
         productContext: `WeTransfer Order: ${product} (${quantity} units)`,
         details: `WeTransfer Link: ${normalizedLink}\nCustomer Email: ${email}\nCustomer Phone: ${phone}\nItem: ${product}\nQuantity: ${quantity}\nDelivery/Collection: ${deliveryOption || 'Studio Collection'}\nUrgency: ${urgency || 'Standard'}\nNotes: ${notes || 'None'}`,
         status: 'pending',
@@ -159,12 +248,15 @@ export async function POST(req: NextRequest) {
       success: true,
       inquiryId,
       emailSent: emailRes.sent,
-      message: 'Received. We will review your WeTransfer files and email you to confirm your order.',
+      emailError: emailRes.error || null,
+      weTransferUrl: normalizedLink,
+      fileUrl: normalizedLink,
+      message: 'Your print order and WeTransfer artwork link have been sent to our studio!',
     });
   } catch (error: any) {
-    console.error('Upload Order API error:', error);
+    console.error('Upload order error:', error);
     return NextResponse.json(
-      { error: error.message || 'An unexpected error occurred while processing your upload order.' },
+      { error: error.message || 'Failed to process artwork upload order.' },
       { status: 500 }
     );
   }

@@ -14,6 +14,7 @@ import {
   Link as LinkIcon,
 } from '@phosphor-icons/react';
 import { convertAndOptimizeImage } from '@/lib/image-optimizer';
+import { getAdminAuthHeaders, useAuth } from '@/lib/auth-context';
 
 interface MultiImageUploaderProps {
   images: string[];
@@ -38,13 +39,17 @@ export function MultiImageUploader({
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [manualUrl, setManualUrl] = useState('');
 
+  const { user } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Check S3 configuration status once on mount
+  // Check S3 configuration status once admin auth is ready
   useEffect(() => {
+    if (!user) return;
     async function checkStatus() {
       try {
-        const res = await fetch('/api/upload');
+        const res = await fetch('/api/upload', {
+          headers: await getAdminAuthHeaders(),
+        });
         if (res.ok) {
           const data = await res.json();
           setS3Status({
@@ -59,7 +64,7 @@ export function MultiImageUploader({
       }
     }
     checkStatus();
-  }, []);
+  }, [user]);
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -93,6 +98,7 @@ export function MultiImageUploader({
 
       const response = await fetch('/api/upload', {
         method: 'POST',
+        headers: await getAdminAuthHeaders(),
         body: formData,
       });
 

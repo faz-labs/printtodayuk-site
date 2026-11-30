@@ -1,37 +1,45 @@
-import { NextResponse } from 'next/server';
-import { submitInquiry } from '@/lib/db';
+import { NextRequest, NextResponse } from 'next/server';
+import { submitInquiry } from '@/lib/db.server';
 import { sendContactEmail } from '@/lib/email';
+import { checkRateLimit } from '@/lib/adminAuth';
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
+  const rateLimit = await checkRateLimit(request, { bucket: 'public_form' });
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many requests. Please wait a minute and try again.' },
+      { status: 429 }
+    );
+  }
+
   try {
     const body = await request.json();
     const { name, email, phone, subject, message } = body;
 
-    // Validate required fields
-    if (!name || typeof name !== 'string' || !name.trim()) {
+    if (!name || typeof name !== 'string' || !name.trim() || name.trim().length > 120) {
       return NextResponse.json(
-        { error: 'Please provide your full name.' },
+        { error: 'Please provide your full name (max 120 characters).' },
         { status: 400 }
       );
     }
 
-    if (!email || typeof email !== 'string' || !email.includes('@')) {
+    if (!email || typeof email !== 'string' || !email.includes('@') || email.trim().length > 200) {
       return NextResponse.json(
         { error: 'Please provide a valid email address.' },
         { status: 400 }
       );
     }
 
-    if (!phone || typeof phone !== 'string' || !phone.trim()) {
+    if (!phone || typeof phone !== 'string' || !phone.trim() || phone.trim().length > 40) {
       return NextResponse.json(
-        { error: 'Please provide a contact phone number.' },
+        { error: 'Please provide a valid contact phone number (max 40 characters).' },
         { status: 400 }
       );
     }
 
-    if (!message || typeof message !== 'string' || !message.trim()) {
+    if (!message || typeof message !== 'string' || !message.trim() || message.trim().length > 5000) {
       return NextResponse.json(
-        { error: 'Please provide project details or a message.' },
+        { error: 'Please provide project details or a message (max 5000 characters).' },
         { status: 400 }
       );
     }
@@ -39,15 +47,15 @@ export async function POST(request: Request) {
     const cleanName = name.trim();
     const cleanEmail = email.trim();
     const cleanPhone = phone.trim();
-    const cleanSubject = (subject && typeof subject === 'string' ? subject.trim() : '') || 'General Enquiry';
+    const cleanSubject =
+      (subject && typeof subject === 'string' ? subject.trim().slice(0, 200) : '') || 'General Enquiry';
     const cleanMessage = message.trim();
 
-    // 1. Record inquiry in database so it appears in the CMS Inbox
-    let dbSuccess = false;
     let inquiryId: string | undefined;
 
     try {
       const res = await submitInquiry({
+        type: 'general',
         name: cleanName,
         email: cleanEmail,
         phone: cleanPhone,
@@ -55,13 +63,11 @@ export async function POST(request: Request) {
         details: cleanMessage,
         status: 'pending',
       });
-      dbSuccess = res.success;
       inquiryId = res.id;
     } catch (dbErr) {
       console.warn('Failed to record contact inquiry in database:', dbErr);
     }
 
-    // 2. Dispatch email to sales@printtodayuk.com via Nodemailer
     const emailResult = await sendContactEmail({
       name: cleanName,
       email: cleanEmail,

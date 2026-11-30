@@ -1,28 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createPresignedUploadUrl, getS3Config } from '@/lib/s3';
+import { checkRateLimit, verifyAdminAuth } from '@/lib/adminAuth';
 
 export const dynamic = 'force-dynamic';
 
-const ALLOWED_EXTENSIONS = new Set([
-  'pdf',
-  'jpg',
-  'jpeg',
-  'png',
-  'ai',
-  'eps',
-  'tiff',
-  'tif',
-  'svg',
-]);
+const ALLOWED_EXTENSIONS: Record<string, string> = {
+  pdf: 'application/pdf',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  ai: 'application/illustrator',
+  eps: 'application/postscript',
+  tiff: 'image/tiff',
+  tif: 'image/tiff',
+  svg: 'image/svg+xml',
+};
 
 const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 
 /**
  * POST /api/upload/presign
- * Generates an AWS S3 presigned PUT URL for direct browser uploads up to 50MB.
- * Bypasses Vercel request body limits and keeps files private in S3.
+ * Generates an AWS S3 presigned PUT URL for CMS admin uploads up to 50MB.
+ * Restricted to authenticated CMS admins with strict extension + content-type mapping.
  */
 export async function POST(req: NextRequest) {
+  const auth = await verifyAdminAuth(req);
+  if (!auth.authenticated) {
+    return NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: 401 });
+  }
+
+  const rateLimit = await checkRateLimit(req, { bucket: 'upload' });
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many presign requests. Please try again shortly.' },
+      { status: 429 }
+    );
+  }
+
   try {
     const body = await req.json();
     const { fileName, fileType, fileSize } = body;
@@ -37,18 +51,22 @@ export async function POST(req: NextRequest) {
     const extMatch = fileName.match(/\.([a-zA-Z0-9]+)$/);
     const ext = extMatch ? extMatch[1].toLowerCase() : '';
 
-    if (!ext || !ALLOWED_EXTENSIONS.has(ext)) {
+    if (!ext || !ALLOWED_EXTENSIONS[ext]) {
       return NextResponse.json(
         {
-          error: `Unsupported file type ".${ext}". Please upload a PDF, JPG, PNG, AI, or EPS file.`,
+          error: `Unsupported file type ".${ext}". Please upload a PDF, JPG, PNG, AI, EPS, TIFF, or SVG file.`,
         },
         { status: 400 }
       );
     }
 
-    if (fileSize && Number(fileSize) > MAX_FILE_SIZE_BYTES) {
+    const numericSize = Number(fileSize);
+    if (
+      fileSize !== undefined &&
+      (!Number.isFinite(numericSize) || numericSize <= 0 || numericSize > MAX_FILE_SIZE_BYTES)
+    ) {
       return NextResponse.json(
-        { error: 'File size exceeds 50 MB limit. Please compress your artwork or message us on WhatsApp.' },
+        { error: 'File size exceeds 50 MB limit or is invalid.' },
         { status: 400 }
       );
     }
@@ -61,23 +79,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Derive ContentType from our validated allowlist (ignore dangerous MIME like text/html)
+    const canonicalType = ALLOWED_EXTENSIONS[ext];
+    const requestedType = typeof fileType === 'string' ? fileType.trim().toLowerCase() : '';
     const contentType =
-      fileType && typeof fileType === 'string' && fileType.includes('/')
-        ? fileType
-        : ext === 'pdf'
-        ? 'application/pdf'
-        : ext === 'png'
-        ? 'image/png'
-        : ext === 'ai'
-        ? 'application/illustrator'
-        : ext === 'eps'
-        ? 'application/postscript'
-        : 'image/jpeg';
+      requestedType === canonicalType ||
+      (ext === 'jpg' && requestedType === 'image/jpg')
+        ? canonicalType
+        : canonicalType;
 
     const presigned = await createPresignedUploadUrl({
       fileName,
       contentType,
-      folder: 'UploadOrders',
+      folder: 'orders',
     });
 
     return NextResponse.json({

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
+import { checkRateLimit, verifyAdminAuth } from '@/lib/adminAuth';
 import { QuantityTier } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -149,8 +150,17 @@ function scrapeSolopress(url: string) {
 
     const curl = (u: string) => {
       try {
-        return execSync(
-          `curl.exe -s -L -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36" "${u}"`,
+        const parsed = new URL(u);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+        return execFileSync(
+          'curl.exe',
+          [
+            '-s',
+            '-L',
+            '-A',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+            parsed.toString(),
+          ],
           { maxBuffer: 15 * 1024 * 1024 }
         ).toString('utf-8');
       } catch (err) {
@@ -433,16 +443,46 @@ function scrapeSolopress(url: string) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await verifyAdminAuth(req);
+  if (!auth.authenticated) {
+    return NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: 401 });
+  }
+
+  const rateLimit = await checkRateLimit(req, { bucket: 'scrape' });
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: 'Rate limit exceeded. Try again in a minute.' },
+      { status: 429 }
+    );
+  }
+
   try {
     const body = await req.json();
     const { url } = body;
 
-    if (!url || typeof url !== 'string' || !url.startsWith('http')) {
+    if (!url || typeof url !== 'string') {
       return NextResponse.json(
         { error: 'Please provide a valid URL (e.g. from Route1Print or Solopress).' },
         { status: 400 }
       );
     }
+
+    let parsedTarget: URL;
+    try {
+      parsedTarget = new URL(url.trim());
+    } catch {
+      return NextResponse.json(
+        { error: 'Please provide a valid HTTP/HTTPS URL.' },
+        { status: 400 }
+      );
+    }
+    if (parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') {
+      return NextResponse.json(
+        { error: 'Please provide a valid HTTP/HTTPS URL.' },
+        { status: 400 }
+      );
+    }
+    const cleanUrl = parsedTarget.toString();
 
     const isRoute1 = url.includes('route1print.co.uk');
     const isSolopress = url.includes('solopress.com');
@@ -879,8 +919,15 @@ export async function POST(req: NextRequest) {
 
     // Route 3: Generic Website Fallback
     try {
-      const stdout = execSync(
-        `curl.exe -s -L -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36" "${url}"`,
+      const stdout = execFileSync(
+        'curl.exe',
+        [
+          '-s',
+          '-L',
+          '-A',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+          cleanUrl,
+        ],
         { maxBuffer: 10 * 1024 * 1024 }
       );
       const html = stdout.toString('utf-8');

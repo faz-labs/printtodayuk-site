@@ -1,8 +1,25 @@
-import { NextResponse } from 'next/server';
-import { createReview, getReviews } from '@/lib/db';
+import { NextRequest, NextResponse } from 'next/server';
+import { createReview, getReviews } from '@/lib/db.server';
+import { checkRateLimit, logAdminAudit, verifyAdminAuth } from '@/lib/adminAuth';
 import { ReviewInput } from '@/lib/types';
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
+  const auth = await verifyAdminAuth(req);
+  if (!auth.authenticated) {
+    return NextResponse.json(
+      { success: false, error: auth.error || 'Unauthorized' },
+      { status: 401 }
+    );
+  }
+
+  const rateLimit = await checkRateLimit(req, { bucket: 'admin' });
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { success: false, error: 'Too many requests. Please try again shortly.' },
+      { status: 429 }
+    );
+  }
+
   try {
     const body = await req.json().catch(() => ({}));
     const domain = body.domain || 'printtoday.co.uk';
@@ -63,6 +80,12 @@ export async function POST(req: Request) {
       createdList.push(created);
     }
 
+    await logAdminAudit({
+      action: 'sync_trustpilot_reviews',
+      identity: auth.identity,
+      summary: `Synced ${createdList.length} Trustpilot review(s) for ${domain}.`,
+    });
+
     return NextResponse.json({
       success: true,
       message: `Successfully synced ${createdList.length} Trustpilot reviews for ${domain}!`,
@@ -76,4 +99,3 @@ export async function POST(req: Request) {
     );
   }
 }
-

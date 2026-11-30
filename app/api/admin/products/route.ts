@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyAdminAuth, checkRateLimit, logAdminAudit } from '@/lib/adminAuth';
 import { validateProductImport } from '@/lib/productImportEngine';
-import { getProducts, createProduct, updateProduct } from '@/lib/db';
+import { getProducts, createProduct, updateProduct } from '@/lib/db.server';
 import { Product, ProductImportResult } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -17,16 +17,16 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(request: NextRequest) {
   // 1. Authentication Check
-  const auth = verifyAdminAuth(request);
+  const auth = await verifyAdminAuth(request);
   if (!auth.authenticated) {
     return NextResponse.json({ error: auth.error }, { status: 401 });
   }
 
   // 2. Rate Limiting Check
-  const rateLimit = checkRateLimit(request);
+  const rateLimit = await checkRateLimit(request, { bucket: 'admin' });
   if (!rateLimit.allowed) {
     return NextResponse.json(
-      { error: 'Too many requests. Admin API is rate-limited to 120 requests/minute.' },
+      { error: 'Too many requests. Admin API is rate-limited.' },
       { status: 429 }
     );
   }
@@ -176,9 +176,17 @@ export async function POST(request: NextRequest) {
  * Returns summary list of catalog products for admin automation.
  */
 export async function GET(request: NextRequest) {
-  const auth = verifyAdminAuth(request);
+  const auth = await verifyAdminAuth(request);
   if (!auth.authenticated) {
     return NextResponse.json({ error: auth.error }, { status: 401 });
+  }
+
+  const rateLimit = await checkRateLimit(request, { bucket: 'admin' });
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many requests. Admin API is rate-limited.' },
+      { status: 429 }
+    );
   }
 
   const products = await getProducts(undefined, true);

@@ -1,9 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getS3Config, uploadBufferToS3 } from '@/lib/s3';
+import { checkRateLimit, verifyAdminAuth } from '@/lib/adminAuth';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024; // 15 MB per CMS image
+const MAX_FILES_PER_BATCH = 20;
+const ALLOWED_IMAGE_EXT = /\.(jpe?g|png|webp|gif|svg|avif|bmp|tiff)$/i;
+const ALLOWED_IMAGE_MIME_PREFIXES = ['image/'];
+
+function isAllowedImageFile(file: File): boolean {
+  const mime = (file.type || '').toLowerCase();
+  const hasAllowedMime =
+    mime === '' || ALLOWED_IMAGE_MIME_PREFIXES.some((prefix) => mime.startsWith(prefix));
+  const hasAllowedExt = ALLOWED_IMAGE_EXT.test(file.name);
+  return hasAllowedExt && hasAllowedMime;
+}
+
+export async function GET(req: NextRequest) {
+  const auth = await verifyAdminAuth(req);
+  if (!auth.authenticated) {
+    return NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: 401 });
+  }
+
   const config = getS3Config();
   return NextResponse.json({
     isConfigured: config.isConfigured,
@@ -17,11 +36,21 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await verifyAdminAuth(req);
+  if (!auth.authenticated) {
+    return NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: 401 });
+  }
+
+  const rateLimit = await checkRateLimit(req, { bucket: 'upload' });
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many upload requests. Please try again shortly.' },
+      { status: 429 }
+    );
+  }
+
   try {
     const config = getS3Config();
-
-
-
     const formData = await req.formData();
     const uploadedFiles: File[] = [];
 
@@ -42,22 +71,33 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (uploadedFiles.length > MAX_FILES_PER_BATCH) {
+      return NextResponse.json(
+        { error: `Maximum ${MAX_FILES_PER_BATCH} files allowed per batch.` },
+        { status: 400 }
+      );
+    }
+
+    for (const file of uploadedFiles) {
+      if (!isAllowedImageFile(file)) {
+        return NextResponse.json(
+          { error: `File "${file.name}" is not a supported image format.` },
+          { status: 400 }
+        );
+      }
+      if (file.size > MAX_IMAGE_FILE_BYTES) {
+        return NextResponse.json(
+          { error: `File "${file.name}" exceeds the 15 MB size limit.` },
+          { status: 400 }
+        );
+      }
+    }
+
     let uploadResults: Array<{ url: string; key: string; name: string }> = [];
 
     if (config.isConfigured) {
       try {
         for (const file of uploadedFiles) {
-          const isImage =
-            file.type.startsWith('image/') ||
-            /\.(jpe?g|png|webp|gif|svg|avif|bmp|tiff)$/i.test(file.name);
-
-          if (!isImage) {
-            return NextResponse.json(
-              { error: `File "${file.name}" is not a supported image format.` },
-              { status: 400 }
-            );
-          }
-
           const arrayBuffer = await file.arrayBuffer();
           const buffer = Buffer.from(arrayBuffer);
 
@@ -82,13 +122,10 @@ export async function POST(req: NextRequest) {
         });
       } catch (s3Error: any) {
         console.warn('S3 upload encountered an error, falling back to local public storage:', s3Error);
-        // Clear results and fall back to local disk storage below
         uploadResults = [];
       }
     }
 
-    // Fallback: Save to /public/uploads/ directory locally
-    // This guarantees image uploads ALWAYS succeed even without AWS credentials
     const fs = await import('node:fs/promises');
     const path = await import('node:path');
 
@@ -96,22 +133,10 @@ export async function POST(req: NextRequest) {
     await fs.mkdir(uploadsDir, { recursive: true });
 
     for (const file of uploadedFiles) {
-      const isImage =
-        file.type.startsWith('image/') ||
-        /\.(jpe?g|png|webp|gif|svg|avif|bmp|tiff)$/i.test(file.name);
-
-      if (!isImage) {
-        return NextResponse.json(
-          { error: `File "${file.name}" is not a supported image format.` },
-          { status: 400 }
-        );
-      }
-
       const arrayBuffer = await file.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
 
-      // Clean filename and ensure unique timestamp
-      const cleanName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
+      const cleanName = path.basename(file.name).replace(/[^a-zA-Z0-9.-]/g, '_');
       const uniqueName = `${Date.now()}-${cleanName}`;
       const filePath = path.join(uploadsDir, uniqueName);
 

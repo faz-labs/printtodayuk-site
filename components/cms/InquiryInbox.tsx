@@ -46,8 +46,9 @@ export function InquiryInbox({
     setLoadingId(id);
     try {
       await onUpdateStatus(id, status);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to update status:', err);
+      alert(`Failed to update inquiry status: ${err?.message || 'Firestore permission error'}`);
     } finally {
       setLoadingId(null);
     }
@@ -58,8 +59,9 @@ export function InquiryInbox({
       setLoadingId(id);
       try {
         await onDeleteInquiry(id);
-      } catch (err) {
+      } catch (err: any) {
         console.error('Failed to delete inquiry:', err);
+        alert(`Failed to delete inquiry: ${err?.message || 'Firestore permission error'}`);
       } finally {
         setLoadingId(null);
       }

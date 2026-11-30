@@ -1,10 +1,9 @@
+import crypto from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { db, isConfigured } from './firebase';
-import { collection, addDoc } from 'firebase/firestore';
-
-// In-memory rate limiting map: ip -> { count, resetTime }
-const rateLimitMap = new Map<string, { count: number; resetTime: number }>();
-const MAX_REQUESTS_PER_MINUTE = 120;
+import { Ratelimit } from '@upstash/ratelimit';
+import { Redis } from '@upstash/redis';
+import { getAdminAuth, isAdminSdkConfigured } from './firebaseAdmin';
+import { logAdminAudit as writeAdminAudit } from './db.server';
 
 export interface AdminAuthResult {
   authenticated: boolean;
@@ -12,76 +11,220 @@ export interface AdminAuthResult {
   error?: string;
 }
 
-/**
- * Validates admin authentication via:
- * 1. Long-lived admin API token (`Authorization: Bearer <token>` or `x-admin-token: <token>`)
- * 2. Signed-in CMS session cookie (`cms_session`)
- *
- * NOTE: The token is securely verified against process.env.ADMIN_API_TOKEN and is never logged or exposed.
- */
-export function verifyAdminAuth(request: NextRequest): AdminAuthResult {
-  const authHeader = request.headers.get('authorization') || '';
-  const tokenHeader = request.headers.get('x-admin-token') || '';
-  const sessionCookie = request.cookies.get('cms_session')?.value || '';
+export interface DecodedAdminToken {
+  uid?: string;
+  email?: string;
+  admin?: unknown;
+}
 
-  const configuredToken = process.env.ADMIN_API_TOKEN?.trim();
+export type IdTokenVerifier = (idToken: string) => Promise<DecodedAdminToken>;
 
-  // 1. Check Bearer token or x-admin-token
-  let bearerToken = '';
-  if (authHeader.toLowerCase().startsWith('bearer ')) {
-    bearerToken = authHeader.substring(7).trim();
+export interface RateLimitOptions {
+  bucket?: 'admin' | 'scrape' | 'upload' | 'upload_order' | 'public_form';
+  limit?: number;
+  windowSeconds?: number;
+}
+
+export interface RateLimitResult {
+  allowed: boolean;
+  remaining: number;
+  limit: number;
+  resetAt: number;
+}
+
+const DEFAULT_BUCKET_LIMITS: Record<string, { limit: number; windowSeconds: number }> = {
+  admin: { limit: 60, windowSeconds: 60 },
+  scrape: { limit: 20, windowSeconds: 60 },
+  upload: { limit: 25, windowSeconds: 60 },
+  upload_order: { limit: 10, windowSeconds: 60 },
+  public_form: { limit: 10, windowSeconds: 60 },
+  default: { limit: 60, windowSeconds: 60 },
+};
+
+// Cache Upstash Ratelimit instances across warm serverless invocations
+const upstashLimiters = new Map<string, Ratelimit>();
+let cachedRedisClient: Redis | null = null;
+
+// Fallback sliding-window rate limiter when Upstash Redis env vars are not set
+const memoryRateLimitMap = new Map<string, { count: number; resetTime: number }>();
+
+export function clearRateLimitStoreForTests(): void {
+  memoryRateLimitMap.clear();
+}
+
+function getUpstashRatelimiter(
+  bucket: string,
+  limit: number,
+  windowSeconds: number
+): Ratelimit | null {
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (!url || !token) return null;
+
+  const key = `${bucket}:${limit}:${windowSeconds}`;
+  const existing = upstashLimiters.get(key);
+  if (existing) return existing;
+
+  if (!cachedRedisClient) {
+    cachedRedisClient = new Redis({ url, token });
   }
-  const providedToken = bearerToken || tokenHeader.trim();
 
-  if (configuredToken && providedToken && providedToken === configuredToken) {
+  const limiter = new Ratelimit({
+    redis: cachedRedisClient,
+    limiter: Ratelimit.slidingWindow(limit, `${windowSeconds} s`),
+    prefix: `printtoday:rl:${bucket}`,
+  });
+
+  upstashLimiters.set(key, limiter);
+  return limiter;
+}
+
+/**
+ * Constant-time string comparison using fixed-length SHA-256 digests so neither
+ * character content nor token length leaks via timing side-channels.
+ */
+export function timingSafeEqualStr(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const digestA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const digestB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+/**
+ * Verifies either a configured ADMIN_API_TOKEN or a Firebase ID token with `{ admin: true }`.
+ * Accepts an optional verifier callback for isolated unit testing.
+ */
+export async function verifyAdminCredentials(
+  bearerToken: string,
+  xAdminToken: string = '',
+  verifyIdTokenFn?: IdTokenVerifier
+): Promise<AdminAuthResult> {
+  const apiToken = process.env.ADMIN_API_TOKEN?.trim();
+  const apiCandidate = bearerToken || xAdminToken;
+
+  if (apiToken && apiCandidate && timingSafeEqualStr(apiCandidate, apiToken)) {
     return { authenticated: true, identity: 'api_token' };
   }
 
-  // 2. Check signed-in CMS session cookie
-  if (sessionCookie && sessionCookie.length > 5) {
-    return { authenticated: true, identity: `session_${sessionCookie.substring(0, 8)}` };
-  }
+  if (bearerToken) {
+    try {
+      const verifier =
+        verifyIdTokenFn ||
+        (isAdminSdkConfigured
+          ? (token: string) => getAdminAuth().verifyIdToken(token)
+          : undefined);
 
-  // 3. Fallback for local development if neither is configured
-  if (process.env.NODE_ENV === 'development' && (sessionCookie || providedToken)) {
-    return { authenticated: true, identity: 'dev_admin' };
+      if (verifier) {
+        const decoded = await verifier(bearerToken);
+        if (decoded && decoded.admin === true) {
+          return {
+            authenticated: true,
+            identity: decoded.email || decoded.uid || 'admin_user',
+          };
+        }
+        return {
+          authenticated: false,
+          identity: decoded?.email || decoded?.uid || 'non_admin',
+          error: 'Unauthorized: Admin claim required.',
+        };
+      }
+    } catch {
+      // Invalid or expired Firebase ID token
+    }
   }
 
   return {
     authenticated: false,
     identity: 'anonymous',
-    error: 'Unauthorized: Valid admin token (Authorization: Bearer <token>) or active admin session required.',
+    error: 'Unauthorized',
   };
 }
 
 /**
- * In-memory sliding rate limiter: 120 requests/minute
+ * Validates admin requests using Authorization: Bearer <idToken | apiToken> or x-admin-token.
+ * Does NOT accept cms_session cookies and has NO development bypass.
  */
-export function checkRateLimit(request: NextRequest): { allowed: boolean; remaining: number } {
-  const ip =
-    request.headers.get('x-forwarded-for')?.split(',')[0].trim() ||
-    request.headers.get('x-real-ip') ||
-    '127.0.0.1';
+export async function verifyAdminAuth(request: NextRequest): Promise<AdminAuthResult> {
+  const authHeader = request.headers.get('authorization') || '';
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  const bearer = bearerMatch ? bearerMatch[1].trim() : '';
+  const xAdminToken = request.headers.get('x-admin-token')?.trim() || '';
 
+  return verifyAdminCredentials(bearer, xAdminToken);
+}
+
+export function extractClientIp(request: NextRequest): string {
+  const forwardedFor = request.headers.get('x-forwarded-for');
+  if (forwardedFor) {
+    const first = forwardedFor.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  const realIp = request.headers.get('x-real-ip')?.trim();
+  if (realIp) return realIp;
+  return '127.0.0.1';
+}
+
+function checkMemoryRateLimit(
+  compositeKey: string,
+  limit: number,
+  windowMs: number
+): RateLimitResult {
   const now = Date.now();
-  let entry = rateLimitMap.get(ip);
+  const existing = memoryRateLimitMap.get(compositeKey);
 
-  if (!entry || now > entry.resetTime) {
-    entry = { count: 1, resetTime: now + 60 * 1000 };
-    rateLimitMap.set(ip, entry);
-    return { allowed: true, remaining: MAX_REQUESTS_PER_MINUTE - 1 };
+  if (!existing || now > existing.resetTime) {
+    const resetAt = now + windowMs;
+    memoryRateLimitMap.set(compositeKey, { count: 1, resetTime: resetAt });
+    return { allowed: true, remaining: Math.max(0, limit - 1), limit, resetAt };
   }
 
-  if (entry.count >= MAX_REQUESTS_PER_MINUTE) {
-    return { allowed: false, remaining: 0 };
+  if (existing.count >= limit) {
+    return { allowed: false, remaining: 0, limit, resetAt: existing.resetTime };
   }
 
-  entry.count++;
-  return { allowed: true, remaining: MAX_REQUESTS_PER_MINUTE - entry.count };
+  existing.count += 1;
+  return {
+    allowed: true,
+    remaining: Math.max(0, limit - existing.count),
+    limit,
+    resetAt: existing.resetTime,
+  };
 }
 
 /**
- * Records an immutable audit log of admin write actions
+ * Distributed rate limiter backed by Upstash Redis when configured,
+ * with a clean per-bucket in-memory fallback when Redis env vars are absent.
+ */
+export async function checkRateLimit(
+  request: NextRequest,
+  options: RateLimitOptions = {}
+): Promise<RateLimitResult> {
+  const bucket = options.bucket || 'default';
+  const preset = DEFAULT_BUCKET_LIMITS[bucket] || DEFAULT_BUCKET_LIMITS.default;
+  const limit = options.limit ?? preset.limit;
+  const windowSeconds = options.windowSeconds ?? preset.windowSeconds;
+  const ip = extractClientIp(request);
+
+  const upstash = getUpstashRatelimiter(bucket, limit, windowSeconds);
+  if (upstash) {
+    try {
+      const res = await upstash.limit(`${bucket}:${ip}`);
+      return {
+        allowed: res.success,
+        remaining: res.remaining,
+        limit: res.limit,
+        resetAt: res.reset,
+      };
+    } catch (err) {
+      console.warn('Upstash rate limit unavailable, falling back to memory store:', err);
+    }
+  }
+
+  return checkMemoryRateLimit(`${bucket}:${ip}`, limit, windowSeconds * 1000);
+}
+
+/**
+ * Records an immutable audit log of admin write actions using Firebase Admin SDK.
  */
 export async function logAdminAudit(entry: {
   action: string;
@@ -92,17 +235,5 @@ export async function logAdminAudit(entry: {
   summary: string;
   clientIp?: string;
 }): Promise<void> {
-  const auditData = {
-    ...entry,
-    timestamp: Date.now(),
-    dateIso: new Date().toISOString(),
-  };
-
-  if (isConfigured && db) {
-    try {
-      await addDoc(collection(db, 'admin_audit_logs'), auditData);
-    } catch (err) {
-      console.warn('Unable to write Firestore audit log:', err);
-    }
-  }
+  await writeAdminAudit(entry);
 }

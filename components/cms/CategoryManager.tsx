@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Modal } from '@/components/ui/Modal';
 import { slugify } from '@/lib/utils';
+import { getAdminAuthHeaders } from '@/lib/auth-context';
 import { convertAndOptimizeImage } from '@/lib/image-optimizer';
 import {
   FolderPlus,
@@ -108,6 +109,7 @@ export function CategoryManager({
 
     const response = await fetch('/api/upload', {
       method: 'POST',
+      headers: await getAdminAuthHeaders(),
       body: formData,
     });
 

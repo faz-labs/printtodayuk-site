@@ -1,10 +1,12 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Product, ProductInput, CategoryConfig, CustomField, QuantityTier, PriceMatrixConfig } from '@/lib/types';
 import { slugify } from '@/lib/utils';
 import { getProductPricingData } from '@/lib/db';
+import { getAdminAuthHeaders } from '@/lib/auth-context';
 import { cleanOptionDisplayName } from '@/lib/pricingEngine';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
@@ -191,6 +193,11 @@ export function ProductForm({
   const [error, setError] = useState('');
   const [showConfirmClose, setShowConfirmClose] = useState(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
+  const [isPortalMounted, setIsPortalMounted] = useState(false);
+
+  useEffect(() => {
+    setIsPortalMounted(true);
+  }, []);
 
   const handleRequestClose = () => {
     setShowConfirmClose(true);
@@ -886,7 +893,10 @@ export function ProductForm({
     try {
       const res = await fetch('/api/admin/scrape-route1', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(await getAdminAuthHeaders()),
+        },
         body: JSON.stringify({ url: urlToFetch }),
       });
 
@@ -978,7 +988,10 @@ export function ProductForm({
     try {
       const res = await fetch('/api/admin/scrape-route1', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(await getAdminAuthHeaders()),
+        },
         body: JSON.stringify({ url: urlToFetch }),
       });
 
@@ -2513,19 +2526,26 @@ export function ProductForm({
       </form>
     </Modal>
 
-    {/* Steady Variant Option Picker Modal */}
-    <AnimatePresence>
-      {isVariantPickerOpen && (
-        <div className="fixed inset-0 z-[65] flex items-center justify-center p-4">
-          {/* Backdrop */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.15 }}
-            onClick={() => setIsVariantPickerOpen(false)}
-            className="fixed inset-0 bg-black/60 backdrop-blur-xs"
-          />
+    {/* Portal nested dialogs into document.body so they always layer above Modal (z-[120]) */}
+    {isPortalMounted &&
+      createPortal(
+        <>
+          {/* Steady Variant Option Picker Modal (z-[130]) */}
+          <AnimatePresence>
+            {isVariantPickerOpen && (
+              <div
+                className="fixed inset-0 z-[130] flex items-center justify-center p-4"
+                data-lenis-prevent
+              >
+                {/* Backdrop */}
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.15 }}
+                  onClick={() => setIsVariantPickerOpen(false)}
+                  className="fixed inset-0 bg-black/60 backdrop-blur-xs"
+                />
 
           {/* Modal Container */}
           <motion.div
@@ -2716,10 +2736,13 @@ export function ProductForm({
       )}
     </AnimatePresence>
 
-    {/* "Are you sure you want to close?" Confirmation Dialog */}
+    {/* "Are you sure you want to close?" Confirmation Dialog (z-[140]) */}
     <AnimatePresence>
       {showConfirmClose && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-[140] flex items-center justify-center p-4"
+          data-lenis-prevent
+        >
           {/* Backdrop */}
           <motion.div
             initial={{ opacity: 0 }}
@@ -2772,6 +2795,9 @@ export function ProductForm({
         </div>
       )}
     </AnimatePresence>
+        </>,
+        document.body
+      )}
   </>
   );
 }

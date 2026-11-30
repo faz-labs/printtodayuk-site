@@ -1,8 +1,25 @@
-import { NextResponse } from 'next/server';
-import { createReview, getReviews } from '@/lib/db';
+import { NextRequest, NextResponse } from 'next/server';
+import { createReview, getReviews } from '@/lib/db.server';
+import { checkRateLimit, logAdminAudit, verifyAdminAuth } from '@/lib/adminAuth';
 import { ReviewInput } from '@/lib/types';
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
+  const auth = await verifyAdminAuth(req);
+  if (!auth.authenticated) {
+    return NextResponse.json(
+      { success: false, error: auth.error || 'Unauthorized' },
+      { status: 401 }
+    );
+  }
+
+  const rateLimit = await checkRateLimit(req, { bucket: 'admin' });
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { success: false, error: 'Too many requests. Please try again shortly.' },
+      { status: 429 }
+    );
+  }
+
   try {
     const body = await req.json().catch(() => ({}));
     const placeId = body.placeId || process.env.GOOGLE_PLACE_ID;
@@ -190,6 +207,12 @@ export async function POST(req: Request) {
       const created = await createReview(rev);
       createdList.push(created);
     }
+
+    await logAdminAudit({
+      action: 'sync_google_reviews',
+      identity: auth.identity,
+      summary: `Synced ${createdList.length} Google review(s).`,
+    });
 
     return NextResponse.json({
       success: true,

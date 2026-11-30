@@ -24,40 +24,63 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const SESSION_COOKIE_NAME = 'cms_session';
+
+function setRoutingCookie(uid?: string) {
+  if (typeof document === 'undefined') return;
+  if (uid) {
+    // UX middleware routing hint only — never trusted for API or database authorisation.
+    document.cookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(uid)}; path=/; max-age=86400; SameSite=Lax`;
+  } else {
+    document.cookie = `${SESSION_COOKIE_NAME}=; path=/; max-age=0; SameSite=Lax`;
+  }
+}
+
+async function hasAdminClaim(firebaseUser: FirebaseUser, forceRefresh = false): Promise<boolean> {
+  try {
+    const tokenResult = await firebaseUser.getIdTokenResult(forceRefresh);
+    return tokenResult.claims?.admin === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
+  if (!auth?.currentUser) return {};
+  try {
+    const token = await auth.currentUser.getIdToken(forceRefresh);
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AdminUser | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (isConfigured && auth) {
-      const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
         if (firebaseUser && firebaseUser.email) {
-          setUser({
-            uid: firebaseUser.uid,
-            email: firebaseUser.email,
-            name: firebaseUser.displayName || firebaseUser.email.split('@')[0],
-          });
-          document.cookie = `cms_session=${firebaseUser.uid}; path=/; max-age=86400; SameSite=Lax`;
-        } else {
-          // Check if local master admin session exists
-          let localRestored = false;
-          if (typeof window !== 'undefined') {
+          const isAdmin = await hasAdminClaim(firebaseUser);
+          if (isAdmin) {
+            setUser({
+              uid: firebaseUser.uid,
+              email: firebaseUser.email,
+              name: firebaseUser.displayName || firebaseUser.email.split('@')[0],
+            });
+            setRoutingCookie(firebaseUser.uid);
+          } else {
+            setUser(null);
+            setRoutingCookie(undefined);
             try {
-              const saved = localStorage.getItem('print_today_cms_user');
-              if (saved) {
-                const parsed = JSON.parse(saved);
-                if (parsed && parsed.email) {
-                  setUser(parsed);
-                  document.cookie = `cms_session=${parsed.uid}; path=/; max-age=86400; SameSite=Lax`;
-                  localRestored = true;
-                }
-              }
+              await firebaseSignOut(auth!);
             } catch {}
           }
-          if (!localRestored) {
-            setUser(null);
-            document.cookie = `cms_session=; path=/; max-age=0; SameSite=Lax`;
-          }
+        } else {
+          setUser(null);
+          setRoutingCookie(undefined);
         }
         setLoading(false);
       });
@@ -65,6 +88,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return () => unsubscribe();
     } else {
       setUser(null);
+      setRoutingCookie(undefined);
       setLoading(false);
     }
   }, []);
@@ -80,34 +104,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const cred = await signInWithEmailAndPassword(auth, email.trim(), pass);
       if (cred.user && cred.user.email) {
+        const isAdmin = await hasAdminClaim(cred.user, true);
+        if (!isAdmin) {
+          await firebaseSignOut(auth);
+          setUser(null);
+          setRoutingCookie(undefined);
+          throw new Error(
+            'This account does not have CMS admin privileges (missing admin custom claim).'
+          );
+        }
+
         setUser({
           uid: cred.user.uid,
           email: cred.user.email,
           name: cred.user.displayName || cred.user.email.split('@')[0],
         });
-        document.cookie = `cms_session=${cred.user.uid}; path=/; max-age=86400; SameSite=Lax`;
+        setRoutingCookie(cred.user.uid);
         return;
       }
+      throw new Error('Failed to sign in with Firebase Auth.');
     } catch (err: any) {
-      // Local fallback for admin account
-      if (
-        (email.trim().toLowerCase() === 'admin@printtoday.co.uk' ||
-          email.trim().toLowerCase() === 'admin@printtodayuk.com') &&
-        (pass === 'admin123' || pass === 'Admin123!')
-      ) {
-        const localAdmin: AdminUser = {
-          uid: 'admin-master-session',
-          email: email.trim(),
-          name: 'Administrator',
-        };
-        setUser(localAdmin);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('print_today_cms_user', JSON.stringify(localAdmin));
-        }
-        document.cookie = `cms_session=${localAdmin.uid}; path=/; max-age=86400; SameSite=Lax`;
-        return;
-      }
-
       const code = err.code || '';
       let message = 'Failed to sign in. Please check your credentials.';
 
@@ -142,7 +158,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         localStorage.removeItem('print_today_cms_user');
       } catch {}
     }
-    document.cookie = `cms_session=; path=/; max-age=0; SameSite=Lax`;
+    setRoutingCookie(undefined);
   };
 
   return (

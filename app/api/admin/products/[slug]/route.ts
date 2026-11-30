@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyAdminAuth, checkRateLimit, logAdminAudit } from '@/lib/adminAuth';
-import { getProductById, updateProduct } from '@/lib/db';
+import { getProductById, updateProduct } from '@/lib/db.server';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,13 +17,13 @@ export async function PUT(request: NextRequest, { params }: RouteProps) {
   const decodedSlug = decodeURIComponent(slug).trim();
 
   // 1. Authentication Check
-  const auth = verifyAdminAuth(request);
+  const auth = await verifyAdminAuth(request);
   if (!auth.authenticated) {
     return NextResponse.json({ error: auth.error }, { status: 401 });
   }
 
   // 2. Rate Limiting Check
-  const rateLimit = checkRateLimit(request);
+  const rateLimit = await checkRateLimit(request, { bucket: 'admin' });
   if (!rateLimit.allowed) {
     return NextResponse.json(
       { error: 'Rate limit exceeded. Try again in a minute.' },
@@ -71,9 +71,17 @@ export async function GET(request: NextRequest, { params }: RouteProps) {
   const { slug } = await params;
   const decodedSlug = decodeURIComponent(slug).trim();
 
-  const auth = verifyAdminAuth(request);
+  const auth = await verifyAdminAuth(request);
   if (!auth.authenticated) {
     return NextResponse.json({ error: auth.error }, { status: 401 });
+  }
+
+  const rateLimit = await checkRateLimit(request, { bucket: 'admin' });
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: 'Rate limit exceeded. Try again in a minute.' },
+      { status: 429 }
+    );
   }
 
   const product = await getProductById(decodedSlug);

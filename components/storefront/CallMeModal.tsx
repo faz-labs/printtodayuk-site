@@ -7,7 +7,6 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { useCallMe } from './CallMeContext';
-import { submitInquiry } from '@/lib/db';
 import { trackGenerateLead } from '@/lib/analytics';
 
 export function CallMeModal() {
@@ -58,6 +57,7 @@ export function CallMeModal() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          type: 'call_me',
           name: name.trim() || 'Anonymous Customer',
           phone: phone.trim(),
           email: email.trim(),
@@ -67,39 +67,18 @@ export function CallMeModal() {
         }),
       });
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        // Fallback to client-side direct submit if API returned non-200
-        await submitInquiry({
-          name: name.trim() || 'Anonymous Customer',
-          phone: phone.trim(),
-          email: email.trim(),
-          productContext: productContext || 'General Inquiry',
-          selectedOptions: selectedOptions || {},
-          details: details.trim(),
-          status: 'pending',
-        });
+        throw new Error(data.error || 'Failed to submit callback request.');
       }
 
       setIsSubmitted(true);
       trackGenerateLead('callback', { product: productContext || 'General' });
-    } catch (err) {
-      // In case fetch threw network error, attempt direct submitInquiry
-      try {
-        await submitInquiry({
-          name: name.trim() || 'Anonymous Customer',
-          phone: phone.trim(),
-          email: email.trim(),
-          productContext: productContext || 'General Inquiry',
-          selectedOptions: selectedOptions || {},
-          details: details.trim(),
-          status: 'pending',
-        });
-        setIsSubmitted(true);
-        trackGenerateLead('callback', { product: productContext || 'General' });
-      } catch (directErr) {
-        console.error('Call Me submission error:', directErr);
-        setErrorMessage('Failed to submit. You can call or WhatsApp us on +44 7969 559746.');
-      }
+    } catch (err: any) {
+      console.error('Call Me submission error:', err);
+      setErrorMessage(
+        err?.message || 'Failed to submit. You can call or WhatsApp us on +44 7969 559746.'
+      );
     } finally {
       setIsSubmitting(false);
     }

@@ -35,33 +35,9 @@ import {
   DUMMY_CATEGORY_NAMES,
   DUMMY_PRODUCT_IDS,
 } from './data';
-import { slugify } from './utils';
+import { cleanFirestoreData, slugify } from './utils';
 
-/**
- * Strips all keys with `undefined` values recursively so Firestore never throws:
- * "unsupported field value: undefined found in field ..."
- */
-export function cleanFirestoreData<T extends Record<string, any>>(obj: T): T {
-  const result: any = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (value === undefined) {
-      continue;
-    } else if (Array.isArray(value)) {
-      result[key] = value
-        .filter((item) => item !== undefined)
-        .map((item) =>
-          item !== null && typeof item === 'object' && !Array.isArray(item)
-            ? cleanFirestoreData(item)
-            : item
-        );
-    } else if (value !== null && typeof value === 'object') {
-      result[key] = cleanFirestoreData(value);
-    } else {
-      result[key] = value;
-    }
-  }
-  return result;
-}
+export { cleanFirestoreData };
 
 
 // Helper to get local stored products if offline or for immediate synchronous hydration
@@ -202,7 +178,6 @@ export async function saveProductPricingData(
   }
 ): Promise<void> {
   if (!productId) return;
-  memoryPricingCache.set(productId, { data: pricingData, timestamp: Date.now() });
 
   if (isConfigured && db) {
     try {
@@ -222,10 +197,14 @@ export async function saveProductPricingData(
       }
 
       await setDoc(subRef, cleanData, { merge: true });
+      memoryPricingCache.set(productId, { data: pricingData, timestamp: Date.now() });
       memoryPricingCache.set(targetDocId, { data: pricingData, timestamp: Date.now() });
     } catch (err) {
-      console.warn(`Firestore saveProductPricingData failed for ${productId}:`, err);
+      console.error(`Firestore saveProductPricingData failed for ${productId}:`, err);
+      throw err;
     }
+  } else {
+    memoryPricingCache.set(productId, { data: pricingData, timestamp: Date.now() });
   }
 
   if (typeof window !== 'undefined') {
@@ -582,7 +561,7 @@ export async function updateProduct(
           if (found) {
             await updateDoc(doc(db, 'products', found.id), cleanData);
           } else {
-            console.warn(`Product document not found for update in Firestore: ${id}`);
+            throw new Error(`Product document not found for update in Firestore: ${id}`);
           }
         }
       }
@@ -862,12 +841,6 @@ export async function createCategory(cat: {
   isBestSeller?: boolean;
 }): Promise<CategoryConfig> {
   const normName = cat.name.toLowerCase().trim();
-  const deletedSet = getDeletedCategories();
-  if (deletedSet.has(normName)) {
-    deletedSet.delete(normName);
-    saveDeletedCategories(deletedSet);
-  }
-
   const slug = cat.slug?.trim() || slugify(cat.name);
   const newCat: CategoryConfig = {
     name: cat.name.trim(),
@@ -887,8 +860,15 @@ export async function createCategory(cat: {
       await setDoc(doc(db, 'categories', docId), cleanData);
       newCat.id = docId;
     } catch (error) {
-      console.warn('Firestore createCategory warning (offline/auth):', error);
+      console.error('Firestore createCategory failed:', error);
+      throw error;
     }
+  }
+
+  const deletedSet = getDeletedCategories();
+  if (deletedSet.has(normName)) {
+    deletedSet.delete(normName);
+    saveDeletedCategories(deletedSet);
   }
 
   const local = getLocalCategories();
@@ -904,10 +884,6 @@ export async function createCategory(cat: {
 
 export async function deleteCategory(categoryName: string, categoryId?: string): Promise<boolean> {
   const normName = categoryName.toLowerCase().trim();
-  const deletedSet = getDeletedCategories();
-  deletedSet.add(normName);
-  saveDeletedCategories(deletedSet);
-
   const docId = normName.replace(/[^a-z0-9]+/g, '-');
   const rawId = normName;
 
@@ -920,11 +896,16 @@ export async function deleteCategory(categoryName: string, categoryId?: string):
       if (categoryId) {
         deletePromises.push(deleteDoc(doc(db, 'categories', categoryId)));
       }
-      await Promise.allSettled(deletePromises);
+      await Promise.all(deletePromises);
     } catch (error) {
-      console.warn('Firestore deleteCategory warning (offline/auth):', error);
+      console.error('Firestore deleteCategory failed:', error);
+      throw error;
     }
   }
+
+  const deletedSet = getDeletedCategories();
+  deletedSet.add(normName);
+  saveDeletedCategories(deletedSet);
 
   const local = getLocalCategories();
   const filtered = local.filter((c) => c.name.toLowerCase().trim() !== normName);
@@ -944,7 +925,8 @@ export async function updateCategory(
       const cleanData = cleanFirestoreData({ name: categoryName, ...updates });
       await setDoc(docRef, cleanData, { merge: true });
     } catch (error) {
-      console.warn('Firestore updateCategory warning (offline/auth):', error);
+      console.error('Firestore updateCategory failed:', error);
+      throw error;
     }
   }
 
@@ -1136,6 +1118,7 @@ export async function saveHeroSlides(slides: HeroSlide[]): Promise<HeroSlide[]> 
       }
     } catch (error) {
       console.error('Firestore saveHeroSlides failed:', error);
+      throw error;
     }
   }
   saveLocalHeroSlides(slides);
@@ -1147,7 +1130,8 @@ export async function deleteHeroSlide(slideId: string): Promise<boolean> {
     try {
       await deleteDoc(doc(db, 'hero_slides', slideId));
     } catch (error) {
-      console.error('Firestore deleteHeroSlide error:', error);
+      console.error('Firestore deleteHeroSlide failed:', error);
+      throw error;
     }
   }
   const local = getLocalHeroSlides().filter((s) => s.id !== slideId);
@@ -1543,7 +1527,8 @@ export async function createReview(input: ReviewInput): Promise<ReviewItem> {
       saveLocalReviews(local);
       return newReview;
     } catch (error) {
-      console.warn('Firestore createReview warning (offline/auth):', error);
+      console.error('Firestore createReview failed:', error);
+      throw error;
     }
   }
 
@@ -1594,7 +1579,8 @@ export async function updateReview(
         }
       }
     } catch (error) {
-      console.warn('Firestore updateReview warning (offline/auth):', error);
+      console.error('Firestore updateReview failed:', error);
+      throw error;
     }
   }
 
@@ -1614,22 +1600,20 @@ export async function updateReview(
 
 export async function deleteReview(id: string): Promise<boolean> {
   invalidateReviewsCache();
-  saveDeletedReviewId(id);
 
   if (isConfigured && db) {
     try {
       // 1. Delete document directly by Firestore Doc ID
       const docRef = doc(db, 'reviews', id);
-      const docSnap = await getDoc(docRef).catch(() => null);
-      if (docSnap && docSnap.exists()) {
+      const docSnap = await getDoc(docRef);
+      if (docSnap.exists()) {
         const data = docSnap.data();
         if (data?.id) {
           saveDeletedReviewId(data.id);
         }
         await deleteDoc(docRef);
       } else {
-        // Fallback delete attempt at path
-        await deleteDoc(docRef).catch(() => {});
+        await deleteDoc(docRef);
       }
 
       // 2. Also search and delete any document where legacy inner data.id matches
@@ -1640,9 +1624,12 @@ export async function deleteReview(id: string): Promise<boolean> {
         await deleteDoc(doc(db, 'reviews', d.id));
       }
     } catch (error) {
-      console.warn('Firestore deleteReview warning (offline/auth):', error);
+      console.error('Firestore deleteReview failed:', error);
+      throw error;
     }
   }
+
+  saveDeletedReviewId(id);
 
   if (serverInMemoryReviews) {
     serverInMemoryReviews = serverInMemoryReviews.filter((r) => r.id !== id && (r as any).innerId !== id);
@@ -1747,7 +1734,8 @@ export async function createArtworkGuide(input: ArtworkGuideInput): Promise<Artw
       const docRef = doc(db, 'artwork_guides', newGuide.id);
       await setDoc(docRef, cleanData);
     } catch (err) {
-      console.warn('Firestore createArtworkGuide warning:', err);
+      console.error('Firestore createArtworkGuide failed:', err);
+      throw err;
     }
   }
 
@@ -1781,7 +1769,8 @@ export async function updateArtworkGuide(
       const docRef = doc(db, 'artwork_guides', id);
       await setDoc(docRef, cleanData, { merge: true });
     } catch (err) {
-      console.warn('Firestore updateArtworkGuide warning:', err);
+      console.error('Firestore updateArtworkGuide failed:', err);
+      throw err;
     }
   }
 
@@ -1800,7 +1789,8 @@ export async function deleteArtworkGuide(id: string): Promise<boolean> {
       const docRef = doc(db, 'artwork_guides', id);
       await deleteDoc(docRef);
     } catch (err) {
-      console.warn('Firestore deleteArtworkGuide warning:', err);
+      console.error('Firestore deleteArtworkGuide failed:', err);
+      throw err;
     }
   }
 

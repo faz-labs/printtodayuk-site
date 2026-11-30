@@ -25,6 +25,7 @@ import { ReviewItem, ReviewInput, ReviewPlatform } from '@/lib/types';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { saveDeletedReviewId, invalidateReviewsCache } from '@/lib/db';
+import { getAdminAuthHeaders } from '@/lib/auth-context';
 
 interface ReviewManagerProps {
   initialReviews?: ReviewItem[];
@@ -170,10 +171,11 @@ export function ReviewManager({ initialReviews = [], onRefreshData }: ReviewMana
     };
 
     try {
+      const authHeaders = await getAdminAuthHeaders();
       if (editingReview?.id) {
         const res = await fetch('/api/reviews', {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({ id: editingReview.id, ...payload }),
         });
         const data = await res.json();
@@ -186,7 +188,7 @@ export function ReviewManager({ initialReviews = [], onRefreshData }: ReviewMana
       } else {
         const res = await fetch('/api/reviews', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify(payload),
         });
         const data = await res.json();
@@ -215,9 +217,10 @@ export function ReviewManager({ initialReviews = [], onRefreshData }: ReviewMana
     );
 
     try {
+      const authHeaders = await getAdminAuthHeaders();
       const res = await fetch('/api/reviews', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ id: rev.id, isFeatured: nextState }),
       });
       if (!res.ok) throw new Error('Failed to update status');
@@ -244,26 +247,24 @@ export function ReviewManager({ initialReviews = [], onRefreshData }: ReviewMana
       return;
     }
 
-    // Immediately record deletion locally, purge in-memory cache, and update state optimistically
-    saveDeletedReviewId(rev.id);
-    invalidateReviewsCache();
-    setReviews((prev) => prev.filter((r) => r.id !== rev.id));
-
     try {
+      const authHeaders = await getAdminAuthHeaders();
       const res = await fetch(`/api/reviews?id=${encodeURIComponent(rev.id)}`, {
         method: 'DELETE',
+        headers: authHeaders,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        console.warn('Server delete note:', data.error);
+        throw new Error(data.error || 'Failed to delete review');
       }
+
+      saveDeletedReviewId(rev.id);
       invalidateReviewsCache();
+      setReviews((prev) => prev.filter((r) => r.id !== rev.id));
       showNotification('success', `Review by "${rev.author}" deleted.`);
       if (onRefreshData) await onRefreshData();
     } catch (err: any) {
-      invalidateReviewsCache();
-      showNotification('success', `Review by "${rev.author}" deleted.`);
-      if (onRefreshData) await onRefreshData();
+      showNotification('error', err?.message || `Could not delete review by "${rev.author}".`);
     }
   };
 
@@ -278,25 +279,38 @@ export function ReviewManager({ initialReviews = [], onRefreshData }: ReviewMana
       return;
     }
 
-    presentDemos.forEach((d) => saveDeletedReviewId(d.id));
-    invalidateReviewsCache();
-    setReviews((prev) => prev.filter((r) => !demoIds.includes(r.id)));
+    try {
+      const authHeaders = await getAdminAuthHeaders();
+      const responses = await Promise.all(
+        presentDemos.map((d) =>
+          fetch(`/api/reviews?id=${encodeURIComponent(d.id)}`, {
+            method: 'DELETE',
+            headers: authHeaders,
+          })
+        )
+      );
+      const failed = responses.find((r) => !r.ok);
+      if (failed) {
+        throw new Error('Unauthorized or server error while deleting demo reviews');
+      }
 
-    await Promise.allSettled(
-      presentDemos.map((d) => fetch(`/api/reviews?id=${encodeURIComponent(d.id)}`, { method: 'DELETE' }))
-    );
-
-    invalidateReviewsCache();
-    showNotification('success', 'All sample demo reviews permanently deleted.');
-    if (onRefreshData) await onRefreshData();
+      presentDemos.forEach((d) => saveDeletedReviewId(d.id));
+      invalidateReviewsCache();
+      setReviews((prev) => prev.filter((r) => !demoIds.includes(r.id)));
+      showNotification('success', 'All sample demo reviews permanently deleted.');
+      if (onRefreshData) await onRefreshData();
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Failed to delete sample demo reviews.');
+    }
   };
 
   const handleSyncGoogle = async () => {
     setIsSyncing(true);
     try {
+      const authHeaders = await getAdminAuthHeaders();
       const res = await fetch('/api/reviews/sync-google', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           placeId: googlePlaceId.trim() || undefined,
           apiKey: googleApiKey.trim() || undefined,
@@ -327,9 +341,10 @@ export function ReviewManager({ initialReviews = [], onRefreshData }: ReviewMana
   const handleSyncTrustpilot = async () => {
     setIsSyncing(true);
     try {
+      const authHeaders = await getAdminAuthHeaders();
       const res = await fetch('/api/reviews/sync-trustpilot', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ domain: trustpilotDomain.trim() || 'printtoday.co.uk' }),
       });
       const data = await res.json();
@@ -436,9 +451,10 @@ export function ReviewManager({ initialReviews = [], onRefreshData }: ReviewMana
 
     setIsSubmitting(true);
     try {
+      const authHeaders = await getAdminAuthHeaders();
       const res = await fetch('/api/reviews', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ items: parsedList }),
       });
       const data = await res.json();
