@@ -57,7 +57,7 @@ export async function PUT(request: NextRequest, { params }: RouteProps) {
     });
   } catch (err: any) {
     return NextResponse.json(
-      { error: `Update failed: ${err.message || String(err)}` },
+      { success: false, error: `Update failed: ${err.message || String(err)}` },
       { status: 500 }
     );
   }
@@ -73,21 +73,27 @@ export async function GET(request: NextRequest, { params }: RouteProps) {
 
   const auth = await verifyAdminAuth(request);
   if (!auth.authenticated) {
-    return NextResponse.json({ error: auth.error }, { status: 401 });
+    return NextResponse.json({ success: false, error: auth.error }, { status: 401 });
   }
 
   const rateLimit = await checkRateLimit(request, { bucket: 'admin' });
   if (!rateLimit.allowed) {
     return NextResponse.json(
-      { error: 'Rate limit exceeded. Try again in a minute.' },
+      { success: false, error: 'Rate limit exceeded. Try again in a minute.' },
       { status: 429 }
     );
   }
 
-  const product = await getProductById(decodedSlug);
-  if (!product) {
-    return NextResponse.json({ error: 'Product not found.' }, { status: 404 });
+  try {
+    const product = await getProductById(decodedSlug);
+    if (!product) {
+      return NextResponse.json({ success: false, error: 'Product not found.' }, { status: 404 });
+    }
+    return NextResponse.json({ success: true, product });
+  } catch (err: any) {
+    return NextResponse.json(
+      { success: false, error: err?.message || 'Failed to fetch product.' },
+      { status: 503 }
+    );
   }
-
-  return NextResponse.json({ product });
 }

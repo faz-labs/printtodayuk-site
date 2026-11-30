@@ -68,7 +68,7 @@ export function CallMeModal() {
       });
 
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      if (!res.ok || data.success === false) {
         throw new Error(data.error || 'Failed to submit callback request.');
       }
 

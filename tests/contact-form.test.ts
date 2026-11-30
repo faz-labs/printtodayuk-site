@@ -43,7 +43,7 @@ describe('Contact Us API & Delivery Safeguards', () => {
     assert.match(body.error, /valid email/i);
   });
 
-  test('2. Returns 502 instead of fake 200 success when both Firestore and SMTP delivery fail', async () => {
+  test('2. Returns 503 instead of fake 200 success when both Firestore and SMTP delivery fail', async () => {
     delete process.env.GMAIL_USER;
     delete process.env.GMAIL_APP_PASSWORD;
     delete process.env.SMTP_USER;
@@ -66,9 +66,91 @@ describe('Contact Us API & Delivery Safeguards', () => {
     });
 
     const res = await POST(req);
-    assert.equal(res.status, 502);
+    assert.equal(res.status, 503);
     const body = await res.json();
     assert.equal(body.success, false);
     assert.equal(body.emailSent, false);
+  });
+
+  test('2b. /api/inquiries returns 503 instead of silent 200 when both Firestore and SMTP delivery fail', async () => {
+    delete process.env.GMAIL_USER;
+    delete process.env.GMAIL_APP_PASSWORD;
+    delete process.env.SMTP_USER;
+    delete process.env.SMTP_PASS;
+
+    const { POST } = await import('@/app/api/inquiries/route');
+    const req = new NextRequest('http://localhost:3000/api/inquiries', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-forwarded-for': '198.51.100.14',
+      },
+      body: JSON.stringify({
+        type: 'call_me',
+        name: 'Sarah Jenkins',
+        phone: '07969559746',
+        email: 'sarah@example.com',
+        details: 'Please call me back.',
+      }),
+    });
+
+    const res = await POST(req);
+    assert.equal(res.status, 503);
+    const body = await res.json();
+    assert.equal(body.success, false);
+    assert.equal(body.emailSent, false);
+  });
+
+  test('3. normalizePrivateKey repairs double-escaped, quoted, and space-flattened PEM strings', async () => {
+    const { normalizePrivateKey } = await import('@/lib/firebaseAdmin');
+
+    const doubleEscaped = '"-----BEGIN PRIVATE KEY-----\\\\nABCD\\\\nEFGH\\\\n-----END PRIVATE KEY-----\\\\n",';
+    assert.equal(
+      normalizePrivateKey(doubleEscaped),
+      '-----BEGIN PRIVATE KEY-----\nABCD\nEFGH\n-----END PRIVATE KEY-----'
+    );
+
+    const spaceFlattened = '-----BEGIN PRIVATE KEY----- AAAABBBBCCCC DDDDEEEEFFFF -----END PRIVATE KEY-----';
+    assert.equal(
+      normalizePrivateKey(spaceFlattened),
+      '-----BEGIN PRIVATE KEY-----\nAAAABBBBCCCCDDDDEEEEFFFF\n-----END PRIVATE KEY-----\n'
+    );
+
+    const jsonBlob = JSON.stringify({
+      type: 'service_account',
+      private_key: '-----BEGIN PRIVATE KEY-----\nXYZ123\n-----END PRIVATE KEY-----\n',
+    });
+    assert.equal(
+      normalizePrivateKey(jsonBlob),
+      '-----BEGIN PRIVATE KEY-----\nXYZ123\n-----END PRIVATE KEY-----'
+    );
+  });
+
+  test('4. Contact validation still returns 400 cleanly even if FIREBASE_ADMIN_PRIVATE_KEY is malformed', async () => {
+    const origProj = process.env.FIREBASE_ADMIN_PROJECT_ID;
+    const origEmail = process.env.FIREBASE_ADMIN_CLIENT_EMAIL;
+    const origKey = process.env.FIREBASE_ADMIN_PRIVATE_KEY;
+
+    try {
+      process.env.FIREBASE_ADMIN_PROJECT_ID = 'test-proj';
+      process.env.FIREBASE_ADMIN_CLIENT_EMAIL = 'bot@test-proj.iam.gserviceaccount.com';
+      process.env.FIREBASE_ADMIN_PRIVATE_KEY = 'malformed-not-a-pem-key';
+
+      const { POST } = await import('@/app/api/contact/route');
+      const req = new NextRequest('http://localhost:3000/api/contact', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-forwarded-for': '198.51.100.13',
+        },
+        body: JSON.stringify({}),
+      });
+      const res = await POST(req);
+      assert.equal(res.status, 400);
+    } finally {
+      process.env.FIREBASE_ADMIN_PROJECT_ID = origProj;
+      process.env.FIREBASE_ADMIN_CLIENT_EMAIL = origEmail;
+      process.env.FIREBASE_ADMIN_PRIVATE_KEY = origKey;
+    }
   });
 });

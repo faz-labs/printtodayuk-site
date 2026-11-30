@@ -334,4 +334,49 @@ describe('Security Hardening Verification', () => {
     assert.match(rules, /match \/inquiries\/\{inquiryId\}[\s\S]*allow create: if false;/);
     assert.match(rules, /match \/admin_audit_logs\/\{logId\}[\s\S]*allow write: if false;/);
   });
+
+  test('9. Deliberately invalid FIREBASE_ADMIN_* env never crashes lib/adminAuth import and returns 401/throws lazily', async () => {
+    const origProj = process.env.FIREBASE_ADMIN_PROJECT_ID;
+    const origEmail = process.env.FIREBASE_ADMIN_CLIENT_EMAIL;
+    const origKey = process.env.FIREBASE_ADMIN_PRIVATE_KEY;
+
+    try {
+      process.env.FIREBASE_ADMIN_PROJECT_ID = 'invalid-project-id';
+      process.env.FIREBASE_ADMIN_CLIENT_EMAIL = 'bad@invalid-project.iam.gserviceaccount.com';
+      process.env.FIREBASE_ADMIN_PRIVATE_KEY = 'NOT_A_VALID_PRIVATE_KEY_SECRET_12345';
+
+      const adminAuthMod = await import('@/lib/adminAuth');
+      const authResult = await adminAuthMod.verifyAdminCredentials('junk-firebase-token');
+      assert.equal(authResult.authenticated, false);
+      assert.equal(authResult.identity, 'anonymous');
+
+      const { getAdminDb } = await import('@/lib/firebaseAdmin');
+      assert.throws(() => getAdminDb(), (err: any) => {
+        assert.match(err.message, /Firebase Admin init failed/);
+        assert.equal(err.message.includes('NOT_A_VALID_PRIVATE_KEY_SECRET_12345'), false);
+        return true;
+      });
+    } finally {
+      process.env.FIREBASE_ADMIN_PROJECT_ID = origProj;
+      process.env.FIREBASE_ADMIN_CLIENT_EMAIL = origEmail;
+      process.env.FIREBASE_ADMIN_PRIVATE_KEY = origKey;
+    }
+  });
+
+  test('10. POST /api/landing-data rejects unauthenticated cache bust with 401 while GET stays public', async () => {
+    const { POST: postLanding, GET: getLanding } = await import('@/app/api/landing-data/route');
+
+    const postRes = await postLanding(
+      new NextRequest('http://localhost:3000/api/landing-data', {
+        method: 'POST',
+        headers: { Cookie: 'cms_session=fake-cookie-value' },
+      })
+    );
+    assert.equal(postRes.status, 401);
+
+    const getRes = await getLanding(
+      new NextRequest('http://localhost:3000/api/landing-data')
+    );
+    assert.notEqual(getRes.status, 401);
+  });
 });

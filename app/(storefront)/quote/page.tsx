@@ -91,8 +91,9 @@ export default function QuotePage() {
         }),
       });
 
-      if (!res.ok) {
-        throw new Error('Failed to submit quote inquiry. Please try again or call us.');
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || resData.success === false) {
+        throw new Error(resData.error || 'Failed to submit quote inquiry. Please try again or call us.');
       }
 
       setIsSubmitted(true);

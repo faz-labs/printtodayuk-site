@@ -93,6 +93,7 @@ export async function POST(request: NextRequest) {
 
     // 1. Record inquiry in Firestore via Admin SDK
     let inquiryId: string | undefined;
+    let dbError: string | undefined;
     try {
       const res = await submitInquiry({
         type: cleanType,
@@ -107,12 +108,14 @@ export async function POST(request: NextRequest) {
         status: 'pending',
       });
       inquiryId = res.id;
-    } catch (dbErr) {
-      console.warn('Inquiry DB record note:', dbErr);
+    } catch (dbErr: any) {
+      dbError = dbErr?.message || 'Firestore write failed';
+      console.error('Inquiry DB record error:', dbError);
     }
 
     // 2. Dispatch email to sales@printtodayuk.com with full product specifications
     let emailSent = false;
+    let emailError: string | undefined;
     try {
       const emailRes = await sendInquiryEmail({
         name: cleanName,
@@ -123,8 +126,23 @@ export async function POST(request: NextRequest) {
         details: cleanDetails,
       });
       emailSent = emailRes.sent;
-    } catch (emailErr) {
-      console.warn('Inquiry email dispatch note:', emailErr);
+      emailError = emailRes.error;
+    } catch (emailErr: any) {
+      emailError = emailErr?.message || 'Email dispatch failed';
+      console.error('Inquiry email dispatch error:', emailError);
+    }
+
+    if (!inquiryId && !emailSent) {
+      console.error('Inquiry lead delivery failed completely:', { dbError, emailError });
+      return NextResponse.json(
+        {
+          success: false,
+          inquirySaved: false,
+          emailSent: false,
+          error: "We couldn't send your request. Please call us on 0330 010 3521 or try again.",
+        },
+        { status: 503 }
+      );
     }
 
     return NextResponse.json({

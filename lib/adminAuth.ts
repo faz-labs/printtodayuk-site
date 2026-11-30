@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { Ratelimit } from '@upstash/ratelimit';
 import { Redis } from '@upstash/redis';
-import { getAdminAuth, isAdminSdkConfigured } from './firebaseAdmin';
+import { getAdminAuth, hasAdminSdkCredentials } from './firebaseAdmin';
 import { logAdminAudit as writeAdminAudit } from './db.server';
 
 export interface AdminAuthResult {
@@ -61,22 +61,27 @@ function getUpstashRatelimiter(
   const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
   if (!url || !token) return null;
 
-  const key = `${bucket}:${limit}:${windowSeconds}`;
-  const existing = upstashLimiters.get(key);
-  if (existing) return existing;
+  try {
+    const key = `${bucket}:${limit}:${windowSeconds}`;
+    const existing = upstashLimiters.get(key);
+    if (existing) return existing;
 
-  if (!cachedRedisClient) {
-    cachedRedisClient = new Redis({ url, token });
+    if (!cachedRedisClient) {
+      cachedRedisClient = new Redis({ url, token });
+    }
+
+    const limiter = new Ratelimit({
+      redis: cachedRedisClient,
+      limiter: Ratelimit.slidingWindow(limit, `${windowSeconds} s`),
+      prefix: `printtoday:rl:${bucket}`,
+    });
+
+    upstashLimiters.set(key, limiter);
+    return limiter;
+  } catch (err) {
+    console.warn('Invalid Upstash Redis configuration, falling back to memory rate limiter:', err);
+    return null;
   }
-
-  const limiter = new Ratelimit({
-    redis: cachedRedisClient,
-    limiter: Ratelimit.slidingWindow(limit, `${windowSeconds} s`),
-    prefix: `printtoday:rl:${bucket}`,
-  });
-
-  upstashLimiters.set(key, limiter);
-  return limiter;
 }
 
 /**
@@ -110,7 +115,7 @@ export async function verifyAdminCredentials(
     try {
       const verifier =
         verifyIdTokenFn ||
-        (isAdminSdkConfigured
+        (hasAdminSdkCredentials()
           ? (token: string) => getAdminAuth().verifyIdToken(token)
           : undefined);
 
@@ -128,8 +133,12 @@ export async function verifyAdminCredentials(
           error: 'Unauthorized: Admin claim required.',
         };
       }
-    } catch {
-      // Invalid or expired Firebase ID token
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (msg.includes('Firebase Admin init failed')) {
+        console.warn('Admin token verification unavailable:', msg);
+      }
+      // Invalid or expired Firebase ID token or Admin SDK init failure -> return 401
     }
   }
 

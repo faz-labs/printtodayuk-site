@@ -165,7 +165,7 @@ export async function POST(request: NextRequest) {
     });
   } catch (error: any) {
     return NextResponse.json(
-      { error: `Internal import error: ${error.message || String(error)}` },
+      { success: false, error: `Internal import error: ${error.message || String(error)}` },
       { status: 500 }
     );
   }
@@ -178,29 +178,37 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
   const auth = await verifyAdminAuth(request);
   if (!auth.authenticated) {
-    return NextResponse.json({ error: auth.error }, { status: 401 });
+    return NextResponse.json({ success: false, error: auth.error }, { status: 401 });
   }
 
   const rateLimit = await checkRateLimit(request, { bucket: 'admin' });
   if (!rateLimit.allowed) {
     return NextResponse.json(
-      { error: 'Too many requests. Admin API is rate-limited.' },
+      { success: false, error: 'Too many requests. Admin API is rate-limited.' },
       { status: 429 }
     );
   }
 
-  const products = await getProducts(undefined, true);
-  return NextResponse.json({
-    total: products.length,
-    products: products.map((p) => ({
-      id: p.id,
-      title: p.title,
-      slug: p.slug,
-      category: p.category,
-      price: p.price,
-      isActive: p.isActive,
-      pricingDataExternal: Boolean(p.pricingDataExternal),
-      updatedAt: p.updatedAt,
-    })),
-  });
+  try {
+    const products = await getProducts(undefined, true);
+    return NextResponse.json({
+      success: true,
+      total: products.length,
+      products: products.map((p) => ({
+        id: p.id,
+        title: p.title,
+        slug: p.slug,
+        category: p.category,
+        price: p.price,
+        isActive: p.isActive,
+        pricingDataExternal: Boolean(p.pricingDataExternal),
+        updatedAt: p.updatedAt,
+      })),
+    });
+  } catch (error: any) {
+    return NextResponse.json(
+      { success: false, error: error?.message || 'Failed to load catalog products.' },
+      { status: 503 }
+    );
+  }
 }

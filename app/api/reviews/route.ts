@@ -6,15 +6,21 @@ import {
   deleteReview,
 } from '@/lib/db.server';
 import { getReviews as getPublicReviews } from '@/lib/db';
-import { isAdminSdkConfigured } from '@/lib/firebaseAdmin';
+import { hasAdminSdkCredentials } from '@/lib/firebaseAdmin';
 import { checkRateLimit, logAdminAudit, verifyAdminAuth } from '@/lib/adminAuth';
 import { ReviewInput } from '@/lib/types';
 
 export async function GET() {
   try {
-    const reviews = isAdminSdkConfigured
-      ? await getServerReviews()
-      : await getPublicReviews();
+    if (hasAdminSdkCredentials()) {
+      try {
+        const reviews = await getServerReviews();
+        return NextResponse.json({ success: true, reviews });
+      } catch (adminErr) {
+        console.warn('Admin SDK review fetch failed, falling back to public Firestore read:', adminErr);
+      }
+    }
+    const reviews = await getPublicReviews();
     return NextResponse.json({ success: true, reviews });
   } catch (error: any) {
     return NextResponse.json(

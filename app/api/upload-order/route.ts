@@ -211,6 +211,7 @@ export async function POST(req: NextRequest) {
 
     // 1. Record inquiry in Firestore via Admin SDK for CMS Leads & Quotes Inbox
     let inquiryId: string | undefined;
+    let dbError: string | undefined;
     try {
       const dbRes = await submitInquiry({
         type: 'quote',
@@ -223,8 +224,9 @@ export async function POST(req: NextRequest) {
         status: 'pending',
       });
       inquiryId = dbRes.id;
-    } catch (dbErr) {
-      console.warn('Failed to record upload inquiry in Firestore:', dbErr);
+    } catch (dbErr: any) {
+      dbError = dbErr?.message || 'Firestore write failed';
+      console.error('Failed to record upload inquiry in Firestore:', dbError);
     }
 
     // 2. Dispatch email to artwork@printtodayuk.com (from printtodayuk@gmail.com)
@@ -243,6 +245,22 @@ export async function POST(req: NextRequest) {
       downloadUrl: normalizedLink,
       fileBuffer,
     });
+
+    if (!inquiryId && !emailRes.sent) {
+      console.error('Upload order delivery failed completely:', {
+        dbError,
+        emailError: emailRes.error || 'Email delivery failed',
+      });
+      return NextResponse.json(
+        {
+          success: false,
+          inquirySaved: false,
+          emailSent: false,
+          error: "We couldn't send your request. Please call us on 0330 010 3521 or WhatsApp +44 7969 559746.",
+        },
+        { status: 503 }
+      );
+    }
 
     return NextResponse.json({
       success: true,

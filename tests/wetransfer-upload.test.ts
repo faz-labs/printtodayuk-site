@@ -1,6 +1,7 @@
-import { test, describe, beforeEach } from 'node:test';
+import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { NextRequest } from 'next/server';
+import { setEmailTransporterFactoryForTests } from '@/lib/email';
 
 describe('WeTransfer Upload & Order Notification Flow', () => {
   let sentMails: Array<any> = [];
@@ -10,6 +11,16 @@ describe('WeTransfer Upload & Order Notification Flow', () => {
     process.env.GMAIL_USER = 'printtodayuk@gmail.com';
     process.env.GMAIL_APP_PASSWORD = 'mock-password';
     process.env.CONTACT_RECEIVER_EMAIL = 'artwork@printtodayuk.com';
+    setEmailTransporterFactoryForTests(() => ({
+      sendMail: async (mailOptions) => {
+        sentMails.push(mailOptions);
+        return { messageId: `mock-msg-${sentMails.length}` };
+      },
+    }));
+  });
+
+  afterEach(() => {
+    setEmailTransporterFactoryForTests(null);
   });
 
   test('1. Validates that customer email is strictly required', async () => {
@@ -76,14 +87,16 @@ describe('WeTransfer Upload & Order Notification Flow', () => {
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.success, true);
+    assert.equal(body.emailSent, true);
     assert.match(body.message, /WeTransfer/i);
+    assert.equal(sentMails.length, 1);
+    assert.match(sentMails[0].to, /artwork@printtodayuk\.com/);
+    assert.equal(sentMails[0].replyTo, 'alice@rockdesign.co.uk');
   });
 
-  test('4. sendUploadOrderEmail sets customer email as replyTo and includes WeTransfer link in content', async () => {
+  test('4. sendUploadOrderEmail sets customer email as replyTo and includes WeTransfer link in content (stubbed SMTP)', async () => {
     const { sendUploadOrderEmail } = await import('@/lib/email');
 
-    // We can call sendUploadOrderEmail directly with mock params
-    // Note: in testing, sendMail will attempt SMTP or return result
     const result = await sendUploadOrderEmail({
       name: 'Sarah Connor',
       phone: '07111222333',
@@ -96,8 +109,13 @@ describe('WeTransfer Upload & Order Notification Flow', () => {
       notes: 'Premium 850mm stand required',
     });
 
-    // Verification of function return contract
-    assert.equal(typeof result.sent, 'boolean');
+    assert.equal(result.sent, true);
+    assert.equal(result.messageId, 'mock-msg-1');
+    assert.equal(sentMails.length, 1);
+    assert.equal(sentMails[0].replyTo, 'sarah@skynet.com');
+    assert.match(sentMails[0].to, /artwork@printtodayuk\.com/);
+    assert.match(sentMails[0].html, /https:\/\/wetransfer\.com\/downloads\/abcdef123456/);
+    assert.match(sentMails[0].text, /https:\/\/wetransfer\.com\/downloads\/abcdef123456/);
   });
 
   test('5. normalizeTransferUrl auto-prepends https:// and rejects non-URL input', async () => {
@@ -137,5 +155,33 @@ describe('WeTransfer Upload & Order Notification Flow', () => {
     assert.equal(res.status, 400);
     const body = await res.json();
     assert.match(body.error, /valid WeTransfer link/i);
+  });
+
+  test('7. Returns 503 when both Firestore and SMTP delivery fail for /api/upload-order', async () => {
+    delete process.env.GMAIL_USER;
+    delete process.env.GMAIL_APP_PASSWORD;
+
+    const { POST } = await import('@/app/api/upload-order/route');
+    const req = new NextRequest('http://localhost:3000/api/upload-order', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-forwarded-for': '198.51.100.77',
+      },
+      body: JSON.stringify({
+        name: 'Alice Cooper',
+        phone: '07987654321',
+        email: 'alice@rockdesign.co.uk',
+        product: 'A5 Stapled Brochures',
+        quantity: '250',
+        weTransferUrl: 'https://we.tl/t-printtoday2026',
+      }),
+    });
+
+    const res = await POST(req);
+    assert.equal(res.status, 503);
+    const body = await res.json();
+    assert.equal(body.success, false);
+    assert.equal(body.emailSent, false);
   });
 });

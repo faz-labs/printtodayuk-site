@@ -21,6 +21,22 @@ function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').trim();
 }
 
+export interface EmailTransporter {
+  sendMail: (mailOptions: Record<string, any>) => Promise<{ messageId?: string }>;
+}
+
+type TransporterFactory = (config: { user: string; pass: string }) => EmailTransporter | null;
+
+let testTransporterFactory: TransporterFactory | null = null;
+
+/**
+ * Allows unit tests to inject a stub Nodemailer transport so zero live SMTP calls occur.
+ * Pass `null` to restore real Nodemailer transport.
+ */
+export function setEmailTransporterFactoryForTests(factory: TransporterFactory | null): void {
+  testTransporterFactory = factory;
+}
+
 /**
  * Creates a Nodemailer transporter using Gmail / SMTP credentials from environment variables.
  * Supported env variables in .env.local:
@@ -28,20 +44,24 @@ function sanitizeHeaderValue(value: string): string {
  * - GMAIL_APP_PASSWORD or SMTP_PASS
  * - CONTACT_RECEIVER_EMAIL (defaults to sales@printtodayuk.com)
  */
-function getTransporter() {
-  const user = process.env.GMAIL_USER || process.env.SMTP_USER;
-  const pass = process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
+function getTransporter(): EmailTransporter | null {
+  const user = (process.env.GMAIL_USER || process.env.SMTP_USER || '').trim();
+  const pass = (process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || '').trim();
 
   if (!user || !pass) {
     return null;
+  }
+
+  if (testTransporterFactory) {
+    return testTransporterFactory({ user, pass });
   }
 
   // Gmail SMTP transporter
   return nodemailer.createTransport({
     service: 'gmail',
     auth: {
-      user: user.trim(),
-      pass: pass.trim(),
+      user,
+      pass,
     },
   });
 }

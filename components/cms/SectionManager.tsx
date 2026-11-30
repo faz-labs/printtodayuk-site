@@ -297,6 +297,13 @@ export function SectionManager({
     return null;
   };
 
+  const bustLandingCache = async () => {
+    try {
+      const headers = await getAdminAuthHeaders();
+      await fetch('/api/landing-data', { method: 'POST', headers });
+    } catch {}
+  };
+
   const handleSubmitAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     const validationErr = validateSectionForm();
@@ -309,7 +316,7 @@ export function SectionManager({
     setModalError('');
     try {
       await onCreateSection(buildSectionPayload());
-      fetch('/api/landing-data', { method: 'POST' }).catch(() => {});
+      void bustLandingCache();
       showSuccess(`Created landing section "${formTitle.trim()}".`);
       setIsAddModalOpen(false);
     } catch (err: any) {
@@ -332,7 +339,7 @@ export function SectionManager({
     setModalError('');
     try {
       await onUpdateSection(editingSection.id, buildSectionPayload());
-      fetch('/api/landing-data', { method: 'POST' }).catch(() => {});
+      void bustLandingCache();
       showSuccess(`Updated section "${formTitle.trim()}".`);
       setIsEditModalOpen(false);
       setEditingSection(null);
@@ -349,7 +356,7 @@ export function SectionManager({
 
     try {
       await onDeleteSection(sec.id);
-      fetch('/api/landing-data', { method: 'POST' }).catch(() => {});
+      void bustLandingCache();
       showSuccess(`Deleted section "${sec.title}".`);
     } catch (err: any) {
       alert(err.message || 'Failed to delete section.');
@@ -360,7 +367,7 @@ export function SectionManager({
     if (!sec.id) return;
     try {
       await onUpdateSection(sec.id, { isActive: !sec.isActive });
-      fetch('/api/landing-data', { method: 'POST' }).catch(() => {});
+      void bustLandingCache();
       showSuccess(`Section is now ${!sec.isActive ? 'Active on Storefront' : 'Hidden'}.`);
     } catch (err: any) {
       alert(err.message || 'Failed to update status.');
@@ -393,7 +400,7 @@ export function SectionManager({
           await onUpdateSection(sec.id, { order: nextOrder });
         }
       }
-      fetch('/api/landing-data', { method: 'POST' }).catch(() => {});
+      void bustLandingCache();
       showSuccess(`Moved "${reordered[toIndex]?.title}" to position #${toIndex + 1}.`);
     } catch (err: any) {
       alert(err.message || 'Failed to save section order.');

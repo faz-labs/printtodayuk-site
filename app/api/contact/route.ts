@@ -3,18 +3,21 @@ import { submitInquiry } from '@/lib/db.server';
 import { sendContactEmail } from '@/lib/email';
 import { checkRateLimit } from '@/lib/adminAuth';
 
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function POST(request: NextRequest) {
-  const rateLimit = await checkRateLimit(request, { bucket: 'public_form' });
-  if (!rateLimit.allowed) {
-    return NextResponse.json(
-      { error: 'Too many requests. Please wait a minute and try again.' },
-      { status: 429 }
-    );
-  }
-
   try {
+    const rateLimit = await checkRateLimit(request, { bucket: 'public_form' });
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: 'Too many requests. Please wait a minute and try again.' },
+        { status: 429 }
+      );
+    }
+
     const body = await request.json();
     const { name, email, phone, subject, message } = body;
 
@@ -59,6 +62,7 @@ export async function POST(request: NextRequest) {
     const cleanMessage = message.trim();
 
     let inquiryId: string | undefined;
+    let dbError: string | undefined;
 
     try {
       const res = await submitInquiry({
@@ -71,8 +75,9 @@ export async function POST(request: NextRequest) {
         status: 'pending',
       });
       inquiryId = res.id;
-    } catch (dbErr) {
-      console.warn('Failed to record contact inquiry in database:', dbErr);
+    } catch (dbErr: any) {
+      dbError = dbErr?.message || 'Firestore write failed';
+      console.error('Failed to record contact inquiry in database:', dbError);
     }
 
     const emailResult = await sendContactEmail({
@@ -84,15 +89,20 @@ export async function POST(request: NextRequest) {
     });
 
     if (!inquiryId && !emailResult.sent) {
+      console.error('Contact enquiry delivery failed completely:', {
+        dbError,
+        emailError: emailResult.error || 'Email delivery failed',
+      });
       return NextResponse.json(
         {
           success: false,
+          inquirySaved: false,
           emailSent: false,
           emailError: emailResult.error || 'Email delivery failed',
           error:
-            'We could not deliver your enquiry automatically right now. Please call 0330 010 3521 or WhatsApp +44 7969 559746.',
+            "We couldn't send your request. Please call us on 0330 010 3521 or WhatsApp +44 7969 559746.",
         },
-        { status: 502 }
+        { status: 503 }
       );
     }
 

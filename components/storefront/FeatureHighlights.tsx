@@ -115,9 +115,9 @@ export function FeatureHighlights() {
         }),
       });
 
-      if (!orderRes.ok) {
-        const orderErr = await orderRes.json().catch(() => ({}));
-        throw new Error(orderErr.error || 'Failed to submit order details to the studio.');
+      const orderData = await orderRes.json().catch(() => ({}));
+      if (!orderRes.ok || orderData.success === false) {
+        throw new Error(orderData.error || 'Failed to submit order details to the studio.');
       }
 
       // Success confirmation & lead tracking
