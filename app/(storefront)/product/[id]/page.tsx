@@ -2,6 +2,7 @@ import React from 'react';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { getProductById, getProducts } from '@/lib/db';
+import { SOCIAL_SAME_AS_URLS } from '@/lib/geo-aeo-schemas';
 import { ProductDetailClient } from '@/components/storefront/ProductDetailClient';
 
 // Revalidate product pages every 5 minutes (ISR) to cache static HTML on Edge CDN
@@ -400,10 +401,7 @@ export default async function ProductDetailPage({ params }: PageProps) {
       '@type': 'SpeakableSpecification',
       cssSelector: ['.aeo-quick-answer', '.aeo-summary', 'h1', '.speakable-text'],
     },
-    sameAs: [
-      'https://www.instagram.com/printtodayuk',
-      'https://www.trustpilot.com/review/printtodayuk.com',
-    ],
+    sameAs: SOCIAL_SAME_AS_URLS,
   };
 
   return (

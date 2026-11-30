@@ -21,6 +21,7 @@ export function ContactForm() {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
+  const [emailDelivered, setEmailDelivered] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -31,7 +32,8 @@ export function ContactForm() {
       setErrorMessage('Please enter your full name.');
       return;
     }
-    if (!email.trim() || !email.includes('@')) {
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!email.trim() || !emailRegex.test(email.trim())) {
       setErrorMessage('Please enter a valid email address.');
       return;
     }
@@ -61,12 +63,13 @@ export function ContactForm() {
         }),
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
-      if (!response.ok) {
+      if (!response.ok || data.success === false || (!data.emailSent && !data.inquiryId)) {
         throw new Error(data.error || 'Failed to submit contact message.');
       }
 
+      setEmailDelivered(Boolean(data.emailSent));
       setIsSuccess(true);
       trackFormSubmission('Contact Form', { subject: subject.trim() });
     } catch (err: any) {
@@ -86,6 +89,7 @@ export function ContactForm() {
     setSubject('General Enquiry');
     setMessage('');
     setIsSuccess(false);
+    setEmailDelivered(true);
     setErrorMessage('');
   };
 
@@ -112,8 +116,16 @@ export function ContactForm() {
                 Message Sent Successfully!
               </h3>
               <p className="mt-2 text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-                Thank you, <strong className="text-slate-900">{name}</strong>. Your enquiry has been received and forwarded to{' '}
-                <span className="font-bold text-[#012169]">sales@printtodayuk.com</span>. Our London studio specialists will respond shortly!
+                {emailDelivered ? (
+                  <>
+                    Thank you, <strong className="text-slate-900">{name}</strong>. Your enquiry has been received and forwarded to{' '}
+                    <span className="font-bold text-[#012169]">sales@printtodayuk.com</span>. Our London studio specialists will respond shortly!
+                  </>
+                ) : (
+                  <>
+                    Thank you, <strong className="text-slate-900">{name}</strong>. Your enquiry was saved to our studio inbox queue, though instant email notification experienced a temporary delay. For an immediate reply, tap WhatsApp below or call <strong className="text-slate-900">0330 010 3521</strong>.
+                  </>
+                )}
               </p>
             </div>
 

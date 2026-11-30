@@ -13,6 +13,7 @@ import { AeoFaqSection } from '@/components/storefront/AeoFaqSection';
 import { getLandingSections, getProducts, getHeroSlides, getCategories, getReviews } from '@/lib/db';
 import {
   HOMEPAGE_AEO_FAQS,
+  SOCIAL_SAME_AS_URLS,
   getFaqSchema,
   getHowToOrderSchema,
   getPrintShopLocalBusinessSchema,
@@ -99,7 +100,7 @@ const LOCAL_BUSINESS_SCHEMA = {
       closes: '16:00',
     },
   ],
-  sameAs: ['https://www.instagram.com/printtodayuk'],
+  sameAs: SOCIAL_SAME_AS_URLS,
 };
 
 export default async function HomePage() {

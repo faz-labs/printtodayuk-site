@@ -4,7 +4,11 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
+  FacebookLogo,
   InstagramLogo,
+  TwitterLogo,
+  LinkedinLogo,
+  YoutubeLogo,
   Printer,
   X,
   Phone,
@@ -12,7 +16,36 @@ import {
   MapPin,
   Clock,
 } from '@phosphor-icons/react';
+import { SOCIAL_PROFILES } from '@/lib/geo-aeo-schemas';
 import { useCallMe } from './CallMeContext';
+
+const SOCIAL_ICON_CONFIG = {
+  facebook: {
+    Icon: FacebookLogo,
+    className:
+      'text-[#1877F2] hover:bg-[#1877F2] hover:text-white hover:border-[#1877F2]',
+  },
+  instagram: {
+    Icon: InstagramLogo,
+    className:
+      'text-[#E4405F] hover:bg-gradient-to-tr hover:from-[#f09433] hover:via-[#dc2743] hover:to-[#bc1888] hover:text-white hover:border-transparent',
+  },
+  twitter: {
+    Icon: TwitterLogo,
+    className:
+      'text-[#1DA1F2] hover:bg-[#0F1419] hover:text-white hover:border-[#0F1419]',
+  },
+  linkedin: {
+    Icon: LinkedinLogo,
+    className:
+      'text-[#0A66C2] hover:bg-[#0A66C2] hover:text-white hover:border-[#0A66C2]',
+  },
+  youtube: {
+    Icon: YoutubeLogo,
+    className:
+      'text-[#FF0000] hover:bg-[#FF0000] hover:text-white hover:border-[#FF0000]',
+  },
+} as const;
 
 export function Footer() {
   const { openCallMe } = useCallMe();
@@ -534,19 +567,24 @@ export function Footer() {
             </div>
           </div>
 
-          {/* Social Media Links on Right: Verified Active Profile */}
-          <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap justify-center">
-            {/* Instagram */}
-            <a
-              href="https://www.instagram.com/printtodayuk"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Follow Print Today UK on Instagram"
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-gradient-to-tr from-[#f09433] via-[#dc2743] to-[#bc1888] text-white text-xs font-bold shadow-xs transition-transform hover:scale-105"
-            >
-              <InstagramLogo weight="bold" className="h-4.5 w-4.5" />
-              <span>@printtodayuk</span>
-            </a>
+          {/* Social Media Links on Right */}
+          <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap justify-center">
+            {SOCIAL_PROFILES.map((profile) => {
+              const { Icon, className } = SOCIAL_ICON_CONFIG[profile.id];
+              return (
+                <a
+                  key={profile.id}
+                  href={profile.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={profile.ariaLabel}
+                  title={profile.name}
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded-full bg-slate-50 border border-slate-200/90 shadow-2xs transition-all duration-200 hover:-translate-y-0.5 hover:scale-105 hover:shadow-md ${className}`}
+                >
+                  <Icon weight="bold" className="h-4.5 w-4.5" />
+                </a>
+              );
+            })}
           </div>
         </div>
 

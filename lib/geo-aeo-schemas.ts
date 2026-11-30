@@ -6,6 +6,44 @@
 
 const BASE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://www.printtodayuk.com').replace(/\/+$/, '');
 
+export const SOCIAL_PROFILES = [
+  {
+    id: 'facebook',
+    name: 'Facebook',
+    href: 'https://www.facebook.com/PrintTodayUK',
+    ariaLabel: 'Follow Print Today UK on Facebook',
+  },
+  {
+    id: 'instagram',
+    name: 'Instagram',
+    href: 'https://www.instagram.com/printtodayuk',
+    ariaLabel: 'Follow Print Today UK on Instagram',
+  },
+  {
+    id: 'twitter',
+    name: 'Twitter',
+    href: 'https://twitter.com/PrintToday_uk',
+    ariaLabel: 'Follow Print Today UK on Twitter',
+  },
+  {
+    id: 'linkedin',
+    name: 'LinkedIn',
+    href: 'https://www.linkedin.com/in/printtoday-uk',
+    ariaLabel: 'Connect with Print Today UK on LinkedIn',
+  },
+  {
+    id: 'youtube',
+    name: 'YouTube',
+    href: 'https://youtube.com/@printtodayuk',
+    ariaLabel: 'Subscribe to Print Today UK on YouTube',
+  },
+] as const;
+
+export const SOCIAL_SAME_AS_URLS: string[] = [
+  ...SOCIAL_PROFILES.map((profile) => profile.href),
+  'https://www.trustpilot.com/review/printtodayuk.com',
+];
+
 export const GEO_ENTITY = {
   name: 'Print Today UK',
   legalName: 'Print Today UK Limited',
@@ -71,11 +109,7 @@ export function getGlobalOrganizationSchema() {
         availableLanguage: ['English'],
       },
     ],
-    sameAs: [
-      'https://www.instagram.com/printtodayuk',
-      'https://www.facebook.com/printtodayuk',
-      'https://www.trustpilot.com/review/printtodayuk.com',
-    ],
+    sameAs: SOCIAL_SAME_AS_URLS,
   };
 }
 
@@ -190,10 +224,7 @@ export function getPrintShopLocalBusinessSchema() {
       '@type': 'SpeakableSpecification',
       cssSelector: ['.aeo-quick-answer', '.aeo-summary', 'h1', '.speakable-text'],
     },
-    sameAs: [
-      'https://www.instagram.com/printtodayuk',
-      'https://www.trustpilot.com/review/printtodayuk.com',
-    ],
+    sameAs: SOCIAL_SAME_AS_URLS,
   };
 }
 

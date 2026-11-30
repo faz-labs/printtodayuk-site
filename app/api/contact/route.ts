@@ -3,6 +3,8 @@ import { submitInquiry } from '@/lib/db.server';
 import { sendContactEmail } from '@/lib/email';
 import { checkRateLimit } from '@/lib/adminAuth';
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export async function POST(request: NextRequest) {
   const rateLimit = await checkRateLimit(request, { bucket: 'public_form' });
   if (!rateLimit.allowed) {
@@ -23,7 +25,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!email || typeof email !== 'string' || !email.includes('@') || email.trim().length > 200) {
+    if (
+      !email ||
+      typeof email !== 'string' ||
+      !EMAIL_REGEX.test(email.trim()) ||
+      email.trim().length > 200
+    ) {
       return NextResponse.json(
         { error: 'Please provide a valid email address.' },
         { status: 400 }
@@ -76,12 +83,27 @@ export async function POST(request: NextRequest) {
       message: cleanMessage,
     });
 
+    if (!inquiryId && !emailResult.sent) {
+      return NextResponse.json(
+        {
+          success: false,
+          emailSent: false,
+          emailError: emailResult.error || 'Email delivery failed',
+          error:
+            'We could not deliver your enquiry automatically right now. Please call 0330 010 3521 or WhatsApp +44 7969 559746.',
+        },
+        { status: 502 }
+      );
+    }
+
     return NextResponse.json({
       success: true,
       inquiryId,
       emailSent: emailResult.sent,
       emailError: emailResult.error || null,
-      message: 'Thank you! Your message has been received. Our studio team will get back to you shortly.',
+      message: emailResult.sent
+        ? 'Thank you! Your message has been received. Our studio team will get back to you shortly.'
+        : 'Your enquiry has been saved to our studio queue, though instant email forwarding is delayed. For an urgent reply please WhatsApp +44 7969 559746.',
     });
   } catch (error: any) {
     console.error('Contact API error:', error);

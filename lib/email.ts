@@ -8,6 +8,19 @@ interface SendContactEmailParams {
   message: string;
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
 /**
  * Creates a Nodemailer transporter using Gmail / SMTP credentials from environment variables.
  * Supported env variables in .env.local:
@@ -53,10 +66,18 @@ export async function sendContactEmail(params: SendContactEmailParams): Promise<
     };
   }
 
-  const senderUser = process.env.GMAIL_USER || process.env.SMTP_USER;
-  const receiverEmail = process.env.CONTACT_RECEIVER_EMAIL || 'sales@printtodayuk.com';
+  const senderUser = (process.env.GMAIL_USER || process.env.SMTP_USER || '').trim();
+  const receiverEmail = (process.env.CONTACT_RECEIVER_EMAIL || 'sales@printtodayuk.com').trim();
 
-  const cleanSubject = params.subject?.trim() || 'New Customer Enquiry';
+  const cleanSubject = sanitizeHeaderValue(params.subject || '') || 'New Customer Enquiry';
+  const cleanName = sanitizeHeaderValue(params.name) || 'Website Customer';
+  const cleanEmail = params.email.trim();
+  const cleanPhone = sanitizeHeaderValue(params.phone);
+  const safeSubject = escapeHtml(cleanSubject);
+  const safeName = escapeHtml(cleanName);
+  const safeEmail = escapeHtml(cleanEmail);
+  const safePhone = escapeHtml(cleanPhone);
+  const safeMessage = escapeHtml(params.message);
 
   const htmlContent = `
 <!DOCTYPE html>
@@ -70,7 +91,7 @@ export async function sendContactEmail(params: SendContactEmailParams): Promise<
     .header h1 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.5px; }
     .header p { margin: 6px 0 0 0; font-size: 13px; color: #cbd5e1; }
     .body-content { padding: 28px 24px; }
-    .badge { display: inline-block; background: #f1f5f9; color: #012169; font-size: 11px; font-weight: 700; padding: 4px 10px; rounded: 6px; border: 1px solid #cbd5e1; margin-bottom: 16px; text-transform: uppercase; }
+    .badge { display: inline-block; background: #f1f5f9; color: #012169; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 6px; border: 1px solid #cbd5e1; margin-bottom: 16px; text-transform: uppercase; }
     .detail-row { margin-bottom: 16px; }
     .detail-label { font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748b; letter-spacing: 0.5px; margin-bottom: 4px; }
     .detail-val { font-size: 15px; font-weight: 600; color: #0f172a; }
@@ -88,36 +109,36 @@ export async function sendContactEmail(params: SendContactEmailParams): Promise<
     </div>
 
     <div class="body-content">
-      <div class="badge">Enquiry: ${cleanSubject}</div>
+      <div class="badge">Enquiry: ${safeSubject}</div>
 
       <div class="detail-row">
         <div class="detail-label">Customer Name</div>
-        <div class="detail-val">${params.name}</div>
+        <div class="detail-val">${safeName}</div>
       </div>
 
       <div class="detail-row">
         <div class="detail-label">Email Address</div>
-        <div class="detail-val"><a href="mailto:${params.email}" style="color: #012169; text-decoration: none;">${params.email}</a></div>
+        <div class="detail-val"><a href="mailto:${safeEmail}" style="color: #012169; text-decoration: none;">${safeEmail}</a></div>
       </div>
 
       <div class="detail-row">
         <div class="detail-label">Phone Number</div>
-        <div class="detail-val"><a href="tel:${params.phone}" style="color: #012169; text-decoration: none;">${params.phone}</a></div>
+        <div class="detail-val"><a href="tel:${safePhone}" style="color: #012169; text-decoration: none;">${safePhone}</a></div>
       </div>
 
       <div class="detail-row">
         <div class="detail-label">Subject / Service Required</div>
-        <div class="detail-val">${cleanSubject}</div>
+        <div class="detail-val">${safeSubject}</div>
       </div>
 
       <div class="detail-row">
         <div class="detail-label">Message & Project Details</div>
-        <div class="message-box">${params.message}</div>
+        <div class="message-box">${safeMessage}</div>
       </div>
 
       <div style="margin-top: 24px;">
-        <a href="mailto:${params.email}?subject=Re:%20${encodeURIComponent(cleanSubject)}%20-%20Print%20Today%20UK" class="btn">
-          Reply to ${params.name} &rarr;
+        <a href="mailto:${encodeURIComponent(cleanEmail)}?subject=Re:%20${encodeURIComponent(cleanSubject)}%20-%20Print%20Today%20UK" class="btn">
+          Reply to ${safeName} &rarr;
         </a>
       </div>
     </div>
@@ -135,9 +156,9 @@ export async function sendContactEmail(params: SendContactEmailParams): Promise<
     const info = await transporter.sendMail({
       from: `"Print Today Website" <${senderUser}>`,
       to: receiverEmail,
-      replyTo: `"${params.name}" <${params.email}>`,
-      subject: `[Contact Form] ${cleanSubject} - ${params.name}`,
-      text: `New contact enquiry from ${params.name}\n\nEmail: ${params.email}\nPhone: ${params.phone}\nSubject: ${cleanSubject}\n\nMessage:\n${params.message}\n\nPrint Today UK - 75 Green Street, London, E7 8JF`,
+      replyTo: { name: cleanName, address: cleanEmail },
+      subject: `[Contact Form] ${cleanSubject} - ${cleanName}`,
+      text: `New contact enquiry from ${cleanName}\n\nEmail: ${cleanEmail}\nPhone: ${cleanPhone}\nSubject: ${cleanSubject}\n\nMessage:\n${params.message}\n\nPrint Today UK - 75 Green Street, London, E7 8JF`,
       html: htmlContent,
     });
 

@@ -71,7 +71,7 @@ export default function ContactUsPage() {
 
           <p className="mt-3 text-sm sm:text-base text-slate-600 max-w-3xl leading-relaxed">
             Have a question about a print run, custom finish, or rush order? Visit our East London production hub, call our hotline, or send us a message below. All web submissions go straight to{' '}
-            <strong className="text-slate-900">artwork@printtodayuk.com</strong>.
+            <strong className="text-slate-900">sales@printtodayuk.com</strong>.
           </p>
         </div>
 
