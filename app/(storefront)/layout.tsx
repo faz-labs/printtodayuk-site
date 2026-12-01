@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { TopBar } from '@/components/storefront/TopBar';
 import { Navbar } from '@/components/storefront/Navbar';
 import { Footer } from '@/components/storefront/Footer';
 import { CallMeProvider } from '@/components/storefront/CallMeContext';
 import { CallMeModal } from '@/components/storefront/CallMeModal';
 import { FloatingWhatsApp } from '@/components/storefront/FloatingWhatsApp';
+import { SnowfallOverlay } from '@/components/storefront/SnowfallOverlay';
 
 import { getCategories, getProducts } from '@/lib/db';
 
@@ -27,6 +28,9 @@ export default async function StorefrontLayout({
         <Footer />
         <CallMeModal />
         <FloatingWhatsApp />
+        <Suspense fallback={null}>
+          <SnowfallOverlay />
+        </Suspense>
       </div>
     </CallMeProvider>
   );
