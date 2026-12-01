@@ -1,6 +1,6 @@
-import { initializeApp, getApps, cert, type App } from 'firebase-admin/app';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
-import { getAuth, type Auth } from 'firebase-admin/auth';
+import type { App } from 'firebase-admin/app';
+import type { Firestore, FieldValue as FirestoreFieldValue } from 'firebase-admin/firestore';
+import type { Auth } from 'firebase-admin/auth';
 
 if (typeof window !== 'undefined') {
   throw new Error('lib/firebaseAdmin must only be imported on the server.');
@@ -83,15 +83,10 @@ export function hasAdminSdkCredentials(): boolean {
 export const isAdminSdkConfigured = hasAdminSdkCredentials();
 
 /**
- * Lazily initializes Firebase Admin App on first call rather than at module import time,
- * preventing malformed Vercel env vars from crashing unrelated route handlers on cold boot.
+ * Lazily loads `firebase-admin/app` and initializes the Admin App on first call.
+ * Zero external `firebase-admin` modules load at import time so Vercel cold boots cannot fail before try/catch.
  */
-export function getAdminApp(): App {
-  const existing = getApps()[0];
-  if (existing) {
-    return existing;
-  }
-
+export async function getAdminApp(): Promise<App> {
   const { projectId, clientEmail, privateKey, projectMismatch } = resolveAdminCredentials();
   if (!projectId || !clientEmail || !privateKey) {
     const errMsg =
@@ -106,19 +101,30 @@ export function getAdminApp(): App {
     );
   }
 
-  if (
-    !privateKey.includes('-----BEGIN') ||
-    !privateKey.includes('-----END')
-  ) {
+  if (!privateKey.includes('-----BEGIN') || !privateKey.includes('-----END')) {
     const pemErrMsg =
       'Firebase Admin init failed: invalid FIREBASE_ADMIN_PRIVATE_KEY format (missing PEM BEGIN/END markers).';
     console.error(pemErrMsg);
     throw new Error(pemErrMsg);
   }
 
+  let appMod: typeof import('firebase-admin/app');
   try {
-    return initializeApp({
-      credential: cert({
+    appMod = await import('firebase-admin/app');
+  } catch (loadErr: any) {
+    const loadMsg = `Firebase Admin module load failed: ${loadErr?.message || 'unable to import firebase-admin/app'}`;
+    console.error(loadMsg);
+    throw new Error(loadMsg);
+  }
+
+  const existing = appMod.getApps()[0];
+  if (existing) {
+    return existing;
+  }
+
+  try {
+    return appMod.initializeApp({
+      credential: appMod.cert({
         projectId,
         clientEmail,
         privateKey,
@@ -135,14 +141,22 @@ export function getAdminApp(): App {
   }
 }
 
-export function getAdminDb(): Firestore {
-  const app = getAdminApp();
+export async function getAdminDb(): Promise<Firestore> {
+  const app = await getAdminApp();
+  const { getFirestore } = await import('firebase-admin/firestore');
   const dbId = stripQuotesAndComma(process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID);
   return dbId && dbId !== '(default)'
     ? getFirestore(app, dbId)
     : getFirestore(app);
 }
 
-export function getAdminAuth(): Auth {
-  return getAuth(getAdminApp());
+export async function getAdminFieldValue(): Promise<typeof FirestoreFieldValue> {
+  const { FieldValue } = await import('firebase-admin/firestore');
+  return FieldValue;
+}
+
+export async function getAdminAuth(): Promise<Auth> {
+  const app = await getAdminApp();
+  const { getAuth } = await import('firebase-admin/auth');
+  return getAuth(app);
 }

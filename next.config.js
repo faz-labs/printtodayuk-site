@@ -1,7 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  serverExternalPackages: ['firebase-admin', '@google-cloud/firestore', 'nodemailer'],
+  serverExternalPackages: ['firebase-admin', '@google-cloud/firestore'],
   images: {
     unoptimized: true,
     remotePatterns: [

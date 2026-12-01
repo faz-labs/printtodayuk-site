@@ -12,7 +12,7 @@ interface CategoryPageProps {
   params: Promise<{ category: string }>;
 }
 
-export const CATEGORY_METADATA_MAP: Record<string, { title: string; description: string }> = {
+const CATEGORY_METADATA_MAP: Record<string, { title: string; description: string }> = {
   'printing': {
     title: 'Printing Services London | Print Today UK',
     description:

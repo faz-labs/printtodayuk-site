@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { Ratelimit } from '@upstash/ratelimit';
-import { Redis } from '@upstash/redis';
+import type { Ratelimit } from '@upstash/ratelimit';
+import type { Redis } from '@upstash/redis';
 import { getAdminAuth, hasAdminSdkCredentials } from './firebaseAdmin';
 import { logAdminAudit as writeAdminAudit } from './db.server';
 
@@ -52,11 +52,11 @@ export function clearRateLimitStoreForTests(): void {
   memoryRateLimitMap.clear();
 }
 
-function getUpstashRatelimiter(
+async function getUpstashRatelimiter(
   bucket: string,
   limit: number,
   windowSeconds: number
-): Ratelimit | null {
+): Promise<Ratelimit | null> {
   const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
   const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
   if (!url || !token) return null;
@@ -67,9 +67,11 @@ function getUpstashRatelimiter(
     if (existing) return existing;
 
     if (!cachedRedisClient) {
+      const { Redis } = await import('@upstash/redis');
       cachedRedisClient = new Redis({ url, token });
     }
 
+    const { Ratelimit } = await import('@upstash/ratelimit');
     const limiter = new Ratelimit({
       redis: cachedRedisClient,
       limiter: Ratelimit.slidingWindow(limit, `${windowSeconds} s`),
@@ -116,7 +118,7 @@ export async function verifyAdminCredentials(
       const verifier =
         verifyIdTokenFn ||
         (hasAdminSdkCredentials()
-          ? (token: string) => getAdminAuth().verifyIdToken(token)
+          ? async (token: string) => (await getAdminAuth()).verifyIdToken(token)
           : undefined);
 
       if (verifier) {
@@ -214,7 +216,7 @@ export async function checkRateLimit(
   const windowSeconds = options.windowSeconds ?? preset.windowSeconds;
   const ip = extractClientIp(request);
 
-  const upstash = getUpstashRatelimiter(bucket, limit, windowSeconds);
+  const upstash = await getUpstashRatelimiter(bucket, limit, windowSeconds);
   if (upstash) {
     try {
       const res = await upstash.limit(`${bucket}:${ip}`);

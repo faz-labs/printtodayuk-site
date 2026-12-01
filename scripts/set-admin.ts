@@ -38,7 +38,7 @@ async function main() {
   }
 
   const { getAdminAuth } = await import('../lib/firebaseAdmin');
-  const auth = getAdminAuth();
+  const auth = await getAdminAuth();
 
   const existingUser = await auth.getUser(uid);
   const existingClaims = existingUser.customClaims || {};

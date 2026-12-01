@@ -1,5 +1,4 @@
-import { FieldValue } from 'firebase-admin/firestore';
-import { getAdminDb, isAdminSdkConfigured } from './firebaseAdmin';
+import { getAdminDb, getAdminFieldValue, hasAdminSdkCredentials } from './firebaseAdmin';
 import {
   Inquiry,
   PriceMatrixConfig,
@@ -16,7 +15,7 @@ if (typeof window !== 'undefined') {
 }
 
 async function resolveProductDocId(idOrSlug: string): Promise<string | null> {
-  const db = getAdminDb();
+  const db = await getAdminDb();
   const decoded = decodeURIComponent(idOrSlug).trim();
 
   const directSnap = await db.collection('products').doc(decoded).get();
@@ -54,7 +53,7 @@ export async function saveProductPricingData(
   }
 ): Promise<void> {
   if (!productId) return;
-  const db = getAdminDb();
+  const db = await getAdminDb();
   const targetDocId = (await resolveProductDocId(productId)) || productId;
   const cleanData = cleanFirestoreData(pricingData);
   await db
@@ -69,7 +68,7 @@ export async function getProductPricingData(
   productId: string
 ): Promise<{ variantQuantityTiers?: Record<string, QuantityTier[]>; priceMatrix?: PriceMatrixConfig } | null> {
   if (!productId) return null;
-  const db = getAdminDb();
+  const db = await getAdminDb();
   const targetDocId = (await resolveProductDocId(productId)) || productId;
   const subSnap = await db
     .collection('products')
@@ -93,7 +92,7 @@ export async function getProducts(
   category?: string,
   includeInactive: boolean = false
 ): Promise<Product[]> {
-  const db = getAdminDb();
+  const db = await getAdminDb();
   const snap = category
     ? await db.collection('products').where('category', '==', category).get()
     : await db.collection('products').get();
@@ -116,7 +115,7 @@ export async function getProducts(
 
 export async function getProductById(idOrSlug: string): Promise<Product | null> {
   if (!idOrSlug) return null;
-  const db = getAdminDb();
+  const db = await getAdminDb();
   const decoded = decodeURIComponent(idOrSlug).trim();
   let resolvedProduct: Product | null = null;
 
@@ -176,7 +175,7 @@ export async function getProductById(idOrSlug: string): Promise<Product | null> 
 }
 
 export async function createProduct(productInput: ProductInput): Promise<Product> {
-  const db = getAdminDb();
+  const db = await getAdminDb();
   const slug = productInput.slug || slugify(productInput.title);
 
   let safeQuantityTiers = productInput.quantityTiers;
@@ -235,7 +234,7 @@ export async function updateProduct(
   id: string,
   updates: Partial<Product>
 ): Promise<Product | null> {
-  const db = getAdminDb();
+  const db = await getAdminDb();
 
   let safeQuantityTiers = updates.quantityTiers;
   if (typeof safeQuantityTiers === 'string') {
@@ -290,11 +289,14 @@ export async function updateProduct(
   }
 
   const cleanData: any = cleanFirestoreData(payload);
-  if (isDiscountCleared) {
-    cleanData.discountedPrice = FieldValue.delete();
-  }
-  if (isVariantTiersCleared) {
-    cleanData.variantQuantityTiers = FieldValue.delete();
+  if (isDiscountCleared || isVariantTiersCleared) {
+    const FieldValue = await getAdminFieldValue();
+    if (isDiscountCleared) {
+      cleanData.discountedPrice = FieldValue.delete();
+    }
+    if (isVariantTiersCleared) {
+      cleanData.variantQuantityTiers = FieldValue.delete();
+    }
   }
 
   await db.collection('products').doc(targetDocId).update(cleanData);
@@ -308,7 +310,7 @@ export async function updateProduct(
 export async function submitInquiry(
   inquiry: Omit<Inquiry, 'id' | 'createdAt'>
 ): Promise<{ success: boolean; id?: string }> {
-  const db = getAdminDb();
+  const db = await getAdminDb();
   const payload = cleanFirestoreData({
     ...inquiry,
     status: inquiry.status || 'pending',
@@ -319,7 +321,7 @@ export async function submitInquiry(
 }
 
 export async function getReviews(): Promise<ReviewItem[]> {
-  const db = getAdminDb();
+  const db = await getAdminDb();
   const snap = await db.collection('reviews').get();
   const reviews: ReviewItem[] = snap.docs.map((d) => ({
     ...(d.data() as any),
@@ -332,7 +334,7 @@ export async function getReviews(): Promise<ReviewItem[]> {
 }
 
 export async function createReview(input: ReviewInput): Promise<ReviewItem> {
-  const db = getAdminDb();
+  const db = await getAdminDb();
   const payload: any = {
     ...input,
     createdAt: Date.now(),
@@ -351,7 +353,7 @@ export async function updateReview(
   id: string,
   updates: Partial<ReviewItem>
 ): Promise<ReviewItem | null> {
-  const db = getAdminDb();
+  const db = await getAdminDb();
   const payload: any = {
     ...updates,
     updatedAt: Date.now(),
@@ -381,7 +383,7 @@ export async function updateReview(
 }
 
 export async function deleteReview(id: string): Promise<boolean> {
-  const db = getAdminDb();
+  const db = await getAdminDb();
   const directRef = db.collection('reviews').doc(id);
   const directSnap = await directRef.get();
   if (directSnap.exists) {
@@ -406,11 +408,11 @@ export async function logAdminAudit(entry: {
   clientIp?: string;
 }): Promise<void> {
   try {
-    if (!isAdminSdkConfigured) {
+    if (!hasAdminSdkCredentials()) {
       console.warn('[AdminAudit]', entry.action, entry.identity, entry.summary);
       return;
     }
-    const db = getAdminDb();
+    const db = await getAdminDb();
     await db.collection('admin_audit_logs').add(
       cleanFirestoreData({
         ...entry,

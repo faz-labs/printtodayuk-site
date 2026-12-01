@@ -351,7 +351,7 @@ describe('Security Hardening Verification', () => {
       assert.equal(authResult.identity, 'anonymous');
 
       const { getAdminDb } = await import('@/lib/firebaseAdmin');
-      assert.throws(() => getAdminDb(), (err: any) => {
+      await assert.rejects(() => getAdminDb(), (err: any) => {
         assert.match(err.message, /Firebase Admin init failed/);
         assert.equal(err.message.includes('NOT_A_VALID_PRIVATE_KEY_SECRET_12345'), false);
         return true;
