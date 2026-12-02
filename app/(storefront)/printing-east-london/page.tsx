@@ -63,7 +63,7 @@ const LOCAL_SERVICES = [
   { name: 'Flyers & Promotional Leaflets', href: '/product/flyers', desc: 'From £22.80. Crisp full colour print for restaurant menus, sales and events.' },
   { name: 'Large Format Posters (A2-A0)', href: '/product/large-format-posters', desc: 'From £39.90. Vibrant satin photo posters printed on our Epson SureColor.' },
   { name: 'Roller & Exhibition Banners', href: '/product/standard-roller-banners', desc: 'From £45.00. Heavyweight stop-light film with sturdy cassette.' },
-  { name: 'Document Printing & Photocopying', href: '/document-printing-near-me', desc: 'From £0.10/pg. Fast walk-in printing, thesis binding and A4/A3 copying.' },
+  { name: 'Document Printing & Photocopying', href: '/document-printing-near-me', desc: 'From £0.27/pg. Fast walk-in printing, thesis binding and A4/A3 copying.' },
   { name: 'Custom T-Shirts & DTF Hoodies', href: '/clothing', desc: 'From £12.50. Printed in-house on our industrial DTF equipment.' },
 ];
 

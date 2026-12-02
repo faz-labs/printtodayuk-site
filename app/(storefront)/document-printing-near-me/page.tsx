@@ -42,12 +42,89 @@ export const metadata: Metadata = {
   },
 };
 
-const DOCUMENT_PRICING = [
-  { service: 'A4 Black & White Printing / Copying', single: '£0.15', qty50: '£0.10/pg', qty250: '£0.06/pg', qty500: '£0.04/pg' },
-  { service: 'A4 Full Colour Laser Printing (100gsm)', single: '£0.50', qty50: '£0.35/pg', qty250: '£0.22/pg', qty500: '£0.16/pg' },
-  { service: 'A3 Full Colour Heavyweight (120gsm)', single: '£1.20', qty50: '£0.80/pg', qty250: '£0.55/pg', qty500: '£0.40/pg' },
-  { service: 'Wire-O Document Binding (Clear Cover + Card Back)', single: '£4.50', qty50: '£3.50/ea', qty250: '£2.50/ea', qty500: '£1.90/ea' },
-  { service: 'A4 Gloss or Matt Pouch Encapsulation / Lamination', single: '£1.50', qty50: '£1.00/ea', qty250: '£0.70/ea', qty500: '£0.50/ea' },
+interface A4PriceRow {
+  paperType: string;
+  colour: 'B&W' | 'COLOUR';
+  tier1to25: string;
+  tier26to100: string;
+  tier101to500: string;
+  tier501to1000: string;
+  tier1001Plus: string;
+}
+
+const A4_DOCUMENT_PRICING: A4PriceRow[] = [
+  {
+    paperType: 'White 80gsm',
+    colour: 'B&W',
+    tier1to25: '£0.42',
+    tier26to100: '£0.37',
+    tier101to500: '£0.32',
+    tier501to1000: '£0.29',
+    tier1001Plus: '£0.27',
+  },
+  {
+    paperType: 'White 80gsm',
+    colour: 'COLOUR',
+    tier1to25: '£0.90',
+    tier26to100: '£0.75',
+    tier101to500: '£0.55',
+    tier501to1000: '£0.45',
+    tier1001Plus: '£0.35',
+  },
+  {
+    paperType: 'White 90gsm',
+    colour: 'B&W',
+    tier1to25: '£0.44',
+    tier26to100: '£0.39',
+    tier101to500: '£0.33',
+    tier501to1000: '£0.31',
+    tier1001Plus: '£0.29',
+  },
+  {
+    paperType: 'White 90gsm',
+    colour: 'COLOUR',
+    tier1to25: '£0.90',
+    tier26to100: '£0.80',
+    tier101to500: '£0.62',
+    tier501to1000: '£0.47',
+    tier1001Plus: '£0.37',
+  },
+  {
+    paperType: 'White 160gsm',
+    colour: 'B&W',
+    tier1to25: '£0.48',
+    tier26to100: '£0.42',
+    tier101to500: '£0.40',
+    tier501to1000: '£0.35',
+    tier1001Plus: '£0.31',
+  },
+  {
+    paperType: 'White 160gsm',
+    colour: 'COLOUR',
+    tier1to25: '£0.92',
+    tier26to100: '£0.82',
+    tier101to500: '£0.64',
+    tier501to1000: '£0.49',
+    tier1001Plus: '£0.39',
+  },
+  {
+    paperType: 'White 170gsm',
+    colour: 'B&W',
+    tier1to25: '£0.48',
+    tier26to100: '£0.44',
+    tier101to500: '£0.40',
+    tier501to1000: '£0.35',
+    tier1001Plus: '£0.31',
+  },
+  {
+    paperType: 'White 170gsm',
+    colour: 'COLOUR',
+    tier1to25: '£0.95',
+    tier26to100: '£0.85',
+    tier101to500: '£0.70',
+    tier501to1000: '£0.57',
+    tier1001Plus: '£0.47',
+  },
 ];
 
 const DOCUMENT_FAQS = [
@@ -59,17 +136,17 @@ const DOCUMENT_FAQS = [
   {
     question: 'Do you offer document wire binding and thesis printing?',
     answer:
-      'Yes. We provide Wire-O metal spiral binding with clear protective front acetate covers and heavy card backing. Suitable for university dissertations, pitch decks, corporate reports, and training manuals.',
+      'Yes. We provide Wire-O metal spiral binding with clear protective front acetate covers and heavy card backing. Suitable for university dissertations, pitch decks, corporate reports, and training manuals. Laminating & binding are charged separately.',
   },
   {
     question: 'Can I print A4 and A3 documents in full colour or black and white?',
     answer:
-      'Yes. We print on premium 80gsm, 100gsm, 120gsm, and 300gsm paper stocks in crisp high-contrast black & white or rich full-colour laser print.',
+      'Yes. We print A4 and A3 documents on premium White 80gsm, 90gsm, 160gsm, and 170gsm paper stocks in crisp high-contrast B&W or rich full colour.',
   },
   {
-    question: 'Is there a minimum page count or order fee for document printing?',
+    question: 'Is there a minimum page count or service charge for document printing?',
     answer:
-      'No. There is no minimum page limit. You can print a single flight ticket or legal contract, up to thousands of pages with tiered volume discounts.',
+      'There is no minimum page count — you can print from 1–25 pages up to 1,001+ pages with tiered volume pricing. All print orders are subject to a standard £2.50 service charge, and laminating & binding are charged separately.',
   },
 ];
 
@@ -164,38 +241,87 @@ export default function DocumentPrintingPage() {
 
       {/* 3. Document Pricing Table */}
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div className="text-center max-w-2xl mx-auto mb-10">
+        <div className="text-center max-w-2xl mx-auto mb-8">
           <h2 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
-            Document Printing &amp; Binding Prices
+            A4 Document Printing Prices
           </h2>
           <p className="mt-2 text-xs sm:text-sm text-slate-600">
-            Clear, transparent walk-in pricing. Bulk discounts applied automatically.
+            Clear, transparent per-page pricing across 80gsm–170gsm paper stocks. Bulk discounts applied automatically.
           </p>
         </div>
 
-        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs sm:text-sm">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-slate-900 font-bold">
-                <th className="p-4">Document Service</th>
-                <th className="p-4 text-center">1–49 pgs</th>
-                <th className="p-4 text-center">50–249 pgs</th>
-                <th className="p-4 text-center">250–499 pgs</th>
-                <th className="p-4 text-center bg-blue-50/60 text-[#012169]">500+ pgs</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-              {DOCUMENT_PRICING.map((d, idx) => (
-                <tr key={idx} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="p-4 font-bold text-slate-900">{d.service}</td>
-                  <td className="p-4 text-center">{d.single}</td>
-                  <td className="p-4 text-center">{d.qty50}</td>
-                  <td className="p-4 text-center font-bold text-slate-900">{d.qty250}</td>
-                  <td className="p-4 text-center font-black text-[#012169] bg-blue-50/30">{d.qty500}</td>
+        <div className="rounded-2xl border border-slate-200/90 bg-white shadow-md overflow-hidden">
+          <div className="bg-[#012169] px-5 py-3.5 text-center border-b-4 border-[#C8102E]">
+            <h3 className="text-lg sm:text-xl font-black text-white tracking-tight uppercase">
+              A4 Printing
+            </h3>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[680px] text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-900 font-extrabold">
+                  <th className="px-4 py-3.5">Paper Type</th>
+                  <th className="px-4 py-3.5 text-center">Colour</th>
+                  <th className="px-3 py-3.5 text-center">1 – 25 Pages</th>
+                  <th className="px-3 py-3.5 text-center">26 – 100 Pages</th>
+                  <th className="px-3 py-3.5 text-center">101 – 500 Pages</th>
+                  <th className="px-3 py-3.5 text-center">501 – 1,000 Pages</th>
+                  <th className="px-3 py-3.5 text-center bg-blue-50/70 text-[#012169]">1,001+ Pages</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-200/80 font-medium text-slate-700">
+                {A4_DOCUMENT_PRICING.map((row, idx) => (
+                  <tr
+                    key={`${row.paperType}-${row.colour}-${idx}`}
+                    className={`transition-colors hover:bg-slate-50 ${
+                      row.colour === 'COLOUR' ? 'bg-slate-50/40' : 'bg-white'
+                    }`}
+                  >
+                    <td className="px-4 py-3.5 font-bold text-slate-900 whitespace-nowrap">
+                      {row.paperType}
+                    </td>
+                    <td className="px-4 py-3.5 text-center whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-black tracking-wide ${
+                          row.colour === 'COLOUR'
+                            ? 'bg-pink-50 text-[#C8102E] border border-pink-200/80'
+                            : 'bg-slate-100 text-slate-800 border border-slate-200'
+                        }`}
+                      >
+                        {row.colour}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3.5 text-center font-semibold text-slate-900">
+                      {row.tier1to25}
+                    </td>
+                    <td className="px-3 py-3.5 text-center font-semibold text-slate-900">
+                      {row.tier26to100}
+                    </td>
+                    <td className="px-3 py-3.5 text-center font-semibold text-slate-900">
+                      {row.tier101to500}
+                    </td>
+                    <td className="px-3 py-3.5 text-center font-semibold text-slate-900">
+                      {row.tier501to1000}
+                    </td>
+                    <td className="px-3 py-3.5 text-center font-black text-[#012169] bg-blue-50/40">
+                      {row.tier1001Plus}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="bg-slate-900 text-white px-5 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs sm:text-sm font-semibold border-t-4 border-[#C8102E]">
+            <span>
+              All Print Orders are subject to a standard{' '}
+              <strong className="font-black text-amber-300">£2.50 Service Charge</strong>
+            </span>
+            <span className="text-slate-200">
+              Laminating &amp; Binding are charged separately
+            </span>
+          </div>
         </div>
 
         {/* AEO Frequently Asked Questions */}

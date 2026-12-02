@@ -49,7 +49,7 @@ const SAME_DAY_PRODUCTS = [
   },
   {
     title: 'Document Printing',
-    price: 'From £0.10/pg',
+    price: 'From £0.27/pg',
     href: '/document-printing-near-me',
     description: 'A4/A3 colour or black & white documents, wire binding, stapling.',
     badge: 'Walk-in Welcome',
