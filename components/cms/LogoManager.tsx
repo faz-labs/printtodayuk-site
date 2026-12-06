@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   PaintBrush,
@@ -18,7 +18,7 @@ import {
   Sparkle,
 } from '@phosphor-icons/react';
 import { SiteBranding } from '@/lib/types';
-import { getAdminAuthHeaders } from '@/lib/auth-context';
+import { getAdminAuthHeaders, useAuth } from '@/lib/auth-context';
 import { saveLocalSiteBranding } from '@/lib/db';
 import { convertAndOptimizeImage } from '@/lib/image-optimizer';
 
@@ -38,124 +38,199 @@ interface LogoManagerProps {
   onBrandingUpdated?: (branding: SiteBranding) => void;
 }
 
+function createFileDataUrl(file: File): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve(typeof reader.result === 'string' ? reader.result : '');
+    };
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(file);
+  });
+}
+
+async function fetchWithFreshAdminAuth(
+  input: RequestInfo | URL,
+  init: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> }
+): Promise<Response> {
+  const initialHeaders = await getAdminAuthHeaders(false);
+  const firstRes = await fetch(input, {
+    ...init,
+    headers: {
+      ...(init.headers || {}),
+      ...initialHeaders,
+    },
+  });
+
+  if (firstRes.status !== 401) {
+    return firstRes;
+  }
+
+  const refreshedHeaders = await getAdminAuthHeaders(true);
+  if (Object.keys(refreshedHeaders).length === 0) {
+    return firstRes;
+  }
+
+  return fetch(input, {
+    ...init,
+    headers: {
+      ...(init.headers || {}),
+      ...refreshedHeaders,
+    },
+  });
+}
+
 export function LogoManager({
   initialBranding,
   onBrandingUpdated,
 }: LogoManagerProps) {
+  const { user } = useAuth();
+  const onBrandingUpdatedRef = useRef(onBrandingUpdated);
+  onBrandingUpdatedRef.current = onBrandingUpdated;
+
+  const mainInputRef = useRef<HTMLInputElement | null>(null);
+  const footerInputRef = useRef<HTMLInputElement | null>(null);
+
   const [logoUrl, setLogoUrl] = useState(initialBranding?.logoUrl || '');
   const [footerLogoUrl, setFooterLogoUrl] = useState(initialBranding?.footerLogoUrl || '');
   const [logoAlt, setLogoAlt] = useState(initialBranding?.logoAlt || 'Print Today UK');
   const [updatedAt, setUpdatedAt] = useState<number | undefined>(initialBranding?.updatedAt);
   const [updatedBy, setUpdatedBy] = useState<string | undefined>(initialBranding?.updatedBy);
 
+  // Instant client-side data URL previews so freshly selected files render immediately and survive CDN hiccups
+  const [localPreviews, setLocalPreviews] = useState<{ main: string; footer: string }>({
+    main: '',
+    footer: '',
+  });
+  const [cardNotices, setCardNotices] = useState<{
+    main: { type: 'success' | 'error'; text: string } | null;
+    footer: { type: 'success' | 'error'; text: string } | null;
+  }>({ main: null, footer: null });
+
   const [s3Status, setS3Status] = useState<S3StatusInfo | null>(null);
+  const [authDiagnostic, setAuthDiagnostic] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [uploadingTarget, setUploadingTarget] = useState<'main' | 'footer' | null>(null);
   const [dragTarget, setDragTarget] = useState<'main' | 'footer' | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [previewSurface, setPreviewSurface] = useState<'brand' | 'checker' | 'dark'>('brand');
-  const [mainPreviewError, setMainPreviewError] = useState(false);
-  const [footerPreviewError, setFooterPreviewError] = useState(false);
+  const [previewSurface, setPreviewSurface] = useState<'brand' | 'checker' | 'dark'>('checker');
+  const [remotePreviewErrors, setRemotePreviewErrors] = useState<{
+    main: boolean;
+    footer: boolean;
+  }>({ main: false, footer: false });
 
-  const applyBrandingState = useCallback(
-    (branding: SiteBranding, notifyParent = false) => {
-      setLogoUrl(branding.logoUrl || '');
-      setFooterLogoUrl(branding.footerLogoUrl || '');
-      setLogoAlt(branding.logoAlt || 'Print Today UK');
-      setUpdatedAt(branding.updatedAt);
-      setUpdatedBy(branding.updatedBy);
-      saveLocalSiteBranding(branding);
-      if (notifyParent && onBrandingUpdated) {
-        onBrandingUpdated(branding);
-      }
-    },
-    [onBrandingUpdated]
-  );
+  const applyBrandingState = useCallback((branding: SiteBranding, notifyParent = false) => {
+    setLogoUrl(branding.logoUrl || '');
+    setFooterLogoUrl(branding.footerLogoUrl || '');
+    setLogoAlt(branding.logoAlt || 'Print Today UK');
+    setUpdatedAt(branding.updatedAt);
+    setUpdatedBy(branding.updatedBy);
+    saveLocalSiteBranding(branding);
+    if (notifyParent && onBrandingUpdatedRef.current) {
+      onBrandingUpdatedRef.current(branding);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
 
-    async function loadInitialState() {
+    async function loadInitialBranding() {
       setIsLoading(true);
       try {
-        const [brandingRes, authHeaders] = await Promise.all([
-          fetch('/api/branding', { cache: 'no-store' }),
-          getAdminAuthHeaders().catch(() => ({} as Record<string, string>)),
-        ]);
-
+        const brandingRes = await fetch('/api/branding', { cache: 'no-store' });
         if (active && brandingRes.ok) {
           const data = await brandingRes.json();
           if (data?.branding) {
             applyBrandingState(data.branding, true);
           }
         }
-
-        if (Object.keys(authHeaders).length > 0) {
-          const s3Res = await fetch('/api/upload', {
-            method: 'GET',
-            headers: authHeaders,
-            cache: 'no-store',
-          });
-          if (active && s3Res.ok) {
-            const s3Data = await s3Res.json();
-            setS3Status(s3Data);
-          }
-        }
       } catch (err) {
-        console.error('Failed to initialize LogoManager:', err);
+        console.error('Failed to load site branding:', err);
       } finally {
         if (active) setIsLoading(false);
       }
     }
 
-    loadInitialState();
+    loadInitialBranding();
     return () => {
       active = false;
     };
   }, [applyBrandingState]);
 
   useEffect(() => {
-    setMainPreviewError(false);
+    if (!user) return;
+    let active = true;
+
+    async function checkS3Status() {
+      try {
+        const s3Res = await fetchWithFreshAdminAuth('/api/upload', {
+          method: 'GET',
+          cache: 'no-store',
+        });
+
+        if (!active) return;
+
+        if (s3Res.ok) {
+          const s3Data = await s3Res.json();
+          setS3Status(s3Data);
+          setAuthDiagnostic(null);
+        } else if (s3Res.status === 401) {
+          setAuthDiagnostic(
+            'Server admin verification returned 401 Unauthorized. Ensure FIREBASE_ADMIN_PROJECT_ID, FIREBASE_ADMIN_CLIENT_EMAIL, and FIREBASE_ADMIN_PRIVATE_KEY are set cleanly in your server environment (restart dev server after editing .env.local).'
+          );
+        }
+      } catch (err) {
+        console.warn('Could not check S3 upload status:', err);
+      }
+    }
+
+    checkS3Status();
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  useEffect(() => {
+    setRemotePreviewErrors((prev) => ({ ...prev, main: false }));
   }, [logoUrl]);
 
   useEffect(() => {
-    setFooterPreviewError(false);
+    setRemotePreviewErrors((prev) => ({ ...prev, footer: false }));
   }, [footerLogoUrl, logoUrl]);
 
-  const persistBranding = async (next: {
-    logoUrl: string;
-    footerLogoUrl: string;
-    logoAlt: string;
-  }, successMessage: string): Promise<boolean> => {
+  const persistBranding = async (
+    next: {
+      logoUrl: string;
+      footerLogoUrl: string;
+      logoAlt: string;
+    },
+    successMessage: string
+  ): Promise<{ ok: boolean; error?: string }> => {
     setIsSaving(true);
     setNotice(null);
     try {
-      const headers = await getAdminAuthHeaders();
-      const res = await fetch('/api/branding', {
+      const res = await fetchWithFreshAdminAuth('/api/branding', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          ...headers,
         },
         body: JSON.stringify(next),
       });
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.branding) {
-        throw new Error(data?.error || 'Failed to save branding settings.');
+        throw new Error(data?.error || `Failed to save branding settings (HTTP ${res.status}).`);
       }
 
       applyBrandingState(data.branding, true);
       setNotice({ type: 'success', text: successMessage });
-      return true;
+      return { ok: true };
     } catch (err: any) {
-      setNotice({
-        type: 'error',
-        text: err?.message || 'Could not save website logo settings.',
-      });
-      return false;
+      const msg = err?.message || 'Could not save website logo settings.';
+      setNotice({ type: 'error', text: msg });
+      return { ok: false, error: msg };
     } finally {
       setIsSaving(false);
     }
@@ -164,31 +239,40 @@ export function LogoManager({
   const handleLogoUpload = async (target: 'main' | 'footer', file?: File | null) => {
     if (!file) return;
     setNotice(null);
+    setCardNotices((prev) => ({ ...prev, [target]: null }));
 
     if (file.size > MAX_UPLOAD_BYTES) {
-      setNotice({
-        type: 'error',
-        text: 'Logo file is larger than 15 MB. Please upload a smaller PNG, SVG, WebP, or JPG.',
-      });
+      const sizeMsg =
+        'Logo file is larger than 15 MB. Please upload a smaller PNG, SVG, WebP, or JPG.';
+      setNotice({ type: 'error', text: sizeMsg });
+      setCardNotices((prev) => ({ ...prev, [target]: { type: 'error', text: sizeMsg } }));
       return;
     }
 
     setUploadingTarget(target);
     try {
+      // Show immediate local preview right inside CMS even before cloud upload finishes
+      const immediatePreview = await createFileDataUrl(file);
+      if (immediatePreview) {
+        setLocalPreviews((prev) => ({ ...prev, [target]: immediatePreview }));
+        setRemotePreviewErrors((prev) => ({ ...prev, [target]: false }));
+      }
+
       const optimizedFile = await convertAndOptimizeImage(file, 2560, 0.94);
       const formData = new FormData();
+      formData.append('files', optimizedFile);
       formData.append('file', optimizedFile);
 
-      const headers = await getAdminAuthHeaders();
-      const uploadRes = await fetch('/api/upload', {
+      const uploadRes = await fetchWithFreshAdminAuth('/api/upload', {
         method: 'POST',
-        headers,
         body: formData,
       });
 
       const uploadData = await uploadRes.json().catch(() => ({}));
       if (!uploadRes.ok) {
-        throw new Error(uploadData?.error || 'AWS S3 upload failed.');
+        throw new Error(
+          uploadData?.error || `Upload failed (HTTP ${uploadRes.status}). Check server logs & credentials.`
+        );
       }
 
       const uploadedUrl: string =
@@ -205,22 +289,45 @@ export function LogoManager({
 
       setLogoUrl(nextPayload.logoUrl);
       setFooterLogoUrl(nextPayload.footerLogoUrl);
+      setRemotePreviewErrors((prev) => ({ ...prev, [target]: false }));
 
-      await persistBranding(
-        nextPayload,
+      const successMsg =
         target === 'main'
-          ? 'New site logo uploaded to AWS S3 (Print Today/) and published live!'
-          : 'Footer logo uploaded to AWS S3 (Print Today/) and published live!'
-      );
+          ? 'Main logo uploaded to AWS S3 (Print Today/) and published live!'
+          : 'Footer logo uploaded to AWS S3 (Print Today/) and published live!';
+
+      const saveResult = await persistBranding(nextPayload, successMsg);
+      if (saveResult.ok) {
+        setCardNotices((prev) => ({
+          ...prev,
+          [target]: { type: 'success', text: successMsg },
+        }));
+      } else {
+        setCardNotices((prev) => ({
+          ...prev,
+          [target]: {
+            type: 'error',
+            text: `Uploaded to S3, but saving live setting failed: ${saveResult.error}`,
+          },
+        }));
+      }
     } catch (err: any) {
       console.error('Logo upload failed:', err);
-      setNotice({
-        type: 'error',
-        text: err?.message || 'Failed to upload logo to AWS S3.',
-      });
+      const errMsg = err?.message || 'Failed to upload logo to AWS S3.';
+      setNotice({ type: 'error', text: errMsg });
+      setCardNotices((prev) => ({
+        ...prev,
+        [target]: { type: 'error', text: errMsg },
+      }));
     } finally {
       setUploadingTarget(null);
       setDragTarget(null);
+      if (target === 'main' && mainInputRef.current) {
+        mainInputRef.current.value = '';
+      }
+      if (target === 'footer' && footerInputRef.current) {
+        footerInputRef.current.value = '';
+      }
     }
   };
 
@@ -237,6 +344,8 @@ export function LogoManager({
   };
 
   const handleClearFooterOverride = async () => {
+    setLocalPreviews((prev) => ({ ...prev, footer: '' }));
+    setCardNotices((prev) => ({ ...prev, footer: null }));
     await persistBranding(
       {
         logoUrl: logoUrl.trim(),
@@ -254,11 +363,10 @@ export function LogoManager({
 
     setIsResetting(true);
     setNotice(null);
+    setCardNotices({ main: null, footer: null });
     try {
-      const headers = await getAdminAuthHeaders();
-      const res = await fetch('/api/branding', {
+      const res = await fetchWithFreshAdminAuth('/api/branding', {
         method: 'DELETE',
-        headers,
       });
 
       const data = await res.json().catch(() => ({}));
@@ -266,6 +374,8 @@ export function LogoManager({
         throw new Error(data?.error || 'Failed to reset logo.');
       }
 
+      setLocalPreviews({ main: '', footer: '' });
+      setRemotePreviewErrors({ main: false, footer: false });
       applyBrandingState(data.branding, true);
       setNotice({
         type: 'success',
@@ -281,13 +391,23 @@ export function LogoManager({
     }
   };
 
-  const activeMainLogo = logoUrl.trim() || DEFAULT_FALLBACK_LOGO;
-  const activeFooterLogo = footerLogoUrl.trim() || logoUrl.trim() || DEFAULT_FALLBACK_LOGO;
+  const mainRemoteUrl = logoUrl.trim();
+  const footerRemoteUrl = footerLogoUrl.trim() || mainRemoteUrl;
+  const activeMainLogo =
+    (!remotePreviewErrors.main && mainRemoteUrl) ||
+    localPreviews.main ||
+    DEFAULT_FALLBACK_LOGO;
+  const activeFooterLogo =
+    (!remotePreviewErrors.footer && footerRemoteUrl) ||
+    localPreviews.footer ||
+    (!footerLogoUrl.trim() ? localPreviews.main : '') ||
+    DEFAULT_FALLBACK_LOGO;
+
   const previewSurfaceClass =
     previewSurface === 'dark'
       ? 'bg-slate-900 border-slate-800'
       : previewSurface === 'checker'
-      ? 'bg-[linear-gradient(45deg,#f1f5f9_25%,transparent_25%),linear-gradient(-45deg,#f1f5f9_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#f1f5f9_75%),linear-gradient(-45deg,transparent_75%,#f1f5f9_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0] bg-white border-slate-200'
+      ? 'bg-[linear-gradient(45deg,#e2e8f0_25%,transparent_25%),linear-gradient(-45deg,#e2e8f0_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#e2e8f0_75%),linear-gradient(-45deg,transparent_75%,#e2e8f0_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0] bg-white border-slate-200'
       : 'bg-white border-slate-200';
 
   if (isLoading) {
@@ -335,7 +455,7 @@ export function LogoManager({
             <button
               type="button"
               onClick={handleResetToDefault}
-              disabled={isResetting || isSaving || (!logoUrl && !footerLogoUrl)}
+              disabled={isResetting || isSaving || (!logoUrl && !footerLogoUrl && !localPreviews.main && !localPreviews.footer)}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 hover:border-slate-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               <ArrowCounterClockwise size={15} />
@@ -367,6 +487,13 @@ export function LogoManager({
           )}
         </AnimatePresence>
 
+        {authDiagnostic && (
+          <div className="mt-4 flex items-center gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+            <WarningCircle size={18} weight="fill" className="text-rose-600 shrink-0" />
+            <span>{authDiagnostic}</span>
+          </div>
+        )}
+
         {s3Status && !s3Status.isConfigured && (
           <div className="mt-4 flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800">
             <WarningCircle size={18} weight="fill" className="text-amber-600 shrink-0" />
@@ -387,8 +514,8 @@ export function LogoManager({
           <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-1">
             {(
               [
-                { id: 'brand', label: 'White' },
                 { id: 'checker', label: 'Transparent Grid' },
+                { id: 'brand', label: 'White' },
                 { id: 'dark', label: 'Dark Contrast' },
               ] as const
             ).map((opt) => (
@@ -417,29 +544,39 @@ export function LogoManager({
                 Header Navbar Preview
               </span>
               <span className="text-[10px] font-bold text-slate-500">
-                {logoUrl.trim() ? 'Custom S3 / URL' : 'Default (/images/logo.png)'}
+                {mainRemoteUrl
+                  ? 'Custom S3 / URL'
+                  : localPreviews.main
+                  ? 'Local Preview (Unsaved)'
+                  : 'Default (/images/logo.png)'}
               </span>
             </div>
             <div className={`px-5 py-6 flex items-center justify-between gap-4 border-b transition-colors ${previewSurfaceClass}`}>
-              {!mainPreviewError ? (
-                <img
-                  src={activeMainLogo}
-                  alt={logoAlt || 'Print Today UK'}
-                  className="h-10 w-auto max-w-[190px] object-contain block"
-                  onError={() => setMainPreviewError(true)}
-                />
-              ) : (
-                <div className="flex items-center gap-2 text-xs font-bold text-rose-600">
-                  <WarningCircle size={16} />
-                  <span>Preview failed to load</span>
-                </div>
-              )}
+              <img
+                key={activeMainLogo}
+                src={activeMainLogo}
+                alt={logoAlt || 'Print Today UK'}
+                className="h-10 min-h-[36px] w-auto max-w-[190px] shrink-0 object-contain block"
+                onError={() => {
+                  if (mainRemoteUrl && !remotePreviewErrors.main) {
+                    setRemotePreviewErrors((prev) => ({ ...prev, main: true }));
+                  }
+                }}
+              />
               <div className="hidden sm:flex items-center gap-2 opacity-40">
                 <span className="h-2.5 w-16 rounded-full bg-slate-300" />
                 <span className="h-2.5 w-20 rounded-full bg-slate-300" />
                 <span className="h-7 w-20 rounded-lg bg-[#D81B60]" />
               </div>
             </div>
+            {remotePreviewErrors.main && mainRemoteUrl && (
+              <div className="px-4 py-2 bg-amber-50 border-t border-amber-200 text-[11px] font-semibold text-amber-800 flex items-center gap-2">
+                <WarningCircle size={14} weight="fill" className="text-amber-600 shrink-0" />
+                <span className="truncate">
+                  Remote CDN URL could not be loaded ({mainRemoteUrl}). Showing local fallback preview.
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Footer Preview */}
@@ -452,31 +589,39 @@ export function LogoManager({
               <span className="text-[10px] font-bold text-slate-500">
                 {footerLogoUrl.trim()
                   ? 'Custom Footer Override'
-                  : logoUrl.trim()
+                  : localPreviews.footer
+                  ? 'Local Footer Preview'
+                  : logoUrl.trim() || localPreviews.main
                   ? 'Using Main Logo'
                   : 'Default (/images/logo.png)'}
               </span>
             </div>
             <div className={`px-5 py-6 flex items-center justify-between gap-4 border-b transition-colors ${previewSurfaceClass}`}>
-              {!footerPreviewError ? (
-                <img
-                  src={activeFooterLogo}
-                  alt={logoAlt || 'Print Today UK'}
-                  className="h-9.5 w-auto max-w-[175px] object-contain block"
-                  onError={() => setFooterPreviewError(true)}
-                />
-              ) : (
-                <div className="flex items-center gap-2 text-xs font-bold text-rose-600">
-                  <WarningCircle size={16} />
-                  <span>Footer preview failed to load</span>
-                </div>
-              )}
+              <img
+                key={activeFooterLogo}
+                src={activeFooterLogo}
+                alt={logoAlt || 'Print Today UK'}
+                className="h-9.5 min-h-[34px] w-auto max-w-[175px] shrink-0 object-contain block"
+                onError={() => {
+                  if (footerRemoteUrl && !remotePreviewErrors.footer) {
+                    setRemotePreviewErrors((prev) => ({ ...prev, footer: true }));
+                  }
+                }}
+              />
               <div className="hidden sm:flex items-center gap-2 opacity-40">
                 <span className="h-6 w-6 rounded-lg bg-slate-300" />
                 <span className="h-6 w-6 rounded-lg bg-slate-300" />
                 <span className="h-6 w-6 rounded-lg bg-slate-300" />
               </div>
             </div>
+            {remotePreviewErrors.footer && footerRemoteUrl && (
+              <div className="px-4 py-2 bg-amber-50 border-t border-amber-200 text-[11px] font-semibold text-amber-800 flex items-center gap-2">
+                <WarningCircle size={14} weight="fill" className="text-amber-600 shrink-0" />
+                <span className="truncate">
+                  Remote CDN URL could not be loaded ({footerRemoteUrl}). Showing local fallback preview.
+                </span>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -491,6 +636,9 @@ export function LogoManager({
               subtitle:
                 'Transparent PNG or crisp SVG recommended (e.g. 380x96px). Automatically optimized while preserving transparency and vector crispness.',
               currentUrl: logoUrl,
+              activePreview: activeMainLogo,
+              localPreview: localPreviews.main,
+              inputRef: mainInputRef,
               badge: 'Primary Logo',
             },
             {
@@ -499,12 +647,17 @@ export function LogoManager({
               subtitle:
                 'Only needed if your footer should use a different logo variation. Leave blank to automatically mirror the Main Logo.',
               currentUrl: footerLogoUrl,
+              activePreview: activeFooterLogo,
+              localPreview: localPreviews.footer,
+              inputRef: footerInputRef,
               badge: 'Optional',
             },
           ]
         ).map((zone) => {
           const isUploading = uploadingTarget === zone.key;
           const isDragging = dragTarget === zone.key;
+          const cardNotice = cardNotices[zone.key];
+          const hasZoneCustom = Boolean(zone.currentUrl.trim() || zone.localPreview);
 
           return (
             <div
@@ -527,6 +680,51 @@ export function LogoManager({
                 <p className="text-xs text-slate-500 leading-relaxed">{zone.subtitle}</p>
               </div>
 
+              {/* Inline thumbnail inside the card so upload feedback is immediately visible */}
+              <div className="flex items-center gap-3 rounded-2xl border border-slate-200 p-3 bg-slate-50/80">
+                <div className={`h-14 w-32 rounded-xl border border-slate-200 px-2 flex items-center justify-center shrink-0 overflow-hidden ${previewSurfaceClass}`}>
+                  <img
+                    key={`card-${zone.key}-${zone.activePreview}`}
+                    src={zone.activePreview}
+                    alt={logoAlt || 'Print Today UK'}
+                    className="max-h-10 max-w-full w-auto object-contain block"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-black text-slate-800">
+                    {isUploading
+                      ? 'Uploading to AWS S3...'
+                      : zone.currentUrl.trim()
+                      ? 'Uploaded & Active'
+                      : zone.localPreview
+                      ? 'Selected Preview (Upload Incomplete)'
+                      : zone.key === 'footer' && (logoUrl.trim() || localPreviews.main)
+                      ? 'Mirroring Main Logo'
+                      : 'Using Default Brand Logo'}
+                  </div>
+                  <p className="text-[10px] font-mono text-slate-500 truncate mt-0.5">
+                    {zone.currentUrl.trim() || (hasZoneCustom ? 'Local preview active' : DEFAULT_FALLBACK_LOGO)}
+                  </p>
+                </div>
+              </div>
+
+              {cardNotice && (
+                <div
+                  className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] font-bold ${
+                    cardNotice.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {cardNotice.type === 'success' ? (
+                    <CheckCircle size={15} weight="fill" className="text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <WarningCircle size={15} weight="fill" className="text-rose-600 shrink-0 mt-0.5" />
+                  )}
+                  <span>{cardNotice.text}</span>
+                </div>
+              )}
+
               <label
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -546,6 +744,7 @@ export function LogoManager({
                 }`}
               >
                 <input
+                  ref={zone.inputRef}
                   type="file"
                   accept="image/png,image/svg+xml,image/jpeg,image/webp,image/avif"
                   disabled={isUploading || isSaving}
@@ -553,7 +752,6 @@ export function LogoManager({
                   onChange={(e) => {
                     const picked = e.target.files?.[0];
                     handleLogoUpload(zone.key, picked);
-                    e.target.value = '';
                   }}
                 />
                 <div className="w-11 h-11 rounded-2xl bg-white border border-slate-200 shadow-sm flex items-center justify-center text-[#012169] mb-3">
@@ -566,6 +764,8 @@ export function LogoManager({
                 <p className="text-xs font-black text-slate-900">
                   {isUploading
                     ? 'Uploading to AWS S3 (Print Today/)...'
+                    : zone.currentUrl.trim()
+                    ? 'Click or drop a new file to replace logo'
                     : 'Click to choose logo file or drag & drop'}
                 </p>
                 <p className="text-[11px] text-slate-500 mt-1">
@@ -573,7 +773,7 @@ export function LogoManager({
                 </p>
               </label>
 
-              {zone.key === 'footer' && zone.currentUrl.trim() && (
+              {zone.key === 'footer' && (zone.currentUrl.trim() || localPreviews.footer) && (
                 <button
                   type="button"
                   onClick={handleClearFooterOverride}
@@ -612,7 +812,13 @@ export function LogoManager({
               <input
                 type="text"
                 value={logoUrl}
-                onChange={(e) => setLogoUrl(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLogoUrl(val);
+                  if (!val.trim()) {
+                    setLocalPreviews((prev) => ({ ...prev, main: '' }));
+                  }
+                }}
                 placeholder="/images/logo.png?v=2 or https://..."
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2.5 text-xs font-mono text-slate-800 focus:border-[#012169] focus:bg-white focus:outline-none"
               />
@@ -631,7 +837,13 @@ export function LogoManager({
               <input
                 type="text"
                 value={footerLogoUrl}
-                onChange={(e) => setFooterLogoUrl(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFooterLogoUrl(val);
+                  if (!val.trim()) {
+                    setLocalPreviews((prev) => ({ ...prev, footer: '' }));
+                  }
+                }}
                 placeholder="Leave blank to mirror Main Logo"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2.5 text-xs font-mono text-slate-800 focus:border-[#012169] focus:bg-white focus:outline-none"
               />

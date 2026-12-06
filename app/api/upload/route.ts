@@ -101,10 +101,14 @@ export async function POST(req: NextRequest) {
           const arrayBuffer = await file.arrayBuffer();
           const buffer = Buffer.from(arrayBuffer);
 
+          const inferredContentType =
+            file.type ||
+            (/\.svg$/i.test(file.name) ? 'image/svg+xml' : 'image/webp');
+
           const result = await uploadBufferToS3({
             buffer,
             fileName: file.name,
-            contentType: file.type || 'image/webp',
+            contentType: inferredContentType,
           });
 
           uploadResults.push({

@@ -113,4 +113,14 @@ describe('CMS Website Logo & Branding Settings', () => {
     assert.match(rules, /allow\s+read:\s+if\s+true;/);
     assert.match(rules, /allow\s+write:\s+if\s+isAdmin\(\);/);
   });
+
+  test('convertAndOptimizeImage preserves .svg logos even when MIME type is omitted', async () => {
+    const { convertAndOptimizeImage } = await import('@/lib/image-optimizer');
+    const svgFile = new File(['<svg xmlns="http://www.w3.org/2000/svg"></svg>'], 'brand-logo.SVG', {
+      type: '',
+    });
+    const result = await convertAndOptimizeImage(svgFile);
+    assert.equal(result, svgFile);
+    assert.equal(result.name, 'brand-logo.SVG');
+  });
 });

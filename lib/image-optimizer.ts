@@ -11,7 +11,7 @@ export async function convertAndOptimizeImage(
   quality: number = 0.94
 ): Promise<File> {
   // If it's an SVG, keep it as SVG
-  if (file.type === 'image/svg+xml') {
+  if (file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)) {
     return file;
   }
 
@@ -69,7 +69,11 @@ export async function convertAndOptimizeImage(
 
             const rawName = file.name.substring(0, file.name.lastIndexOf('.')) || file.name;
             // Clean slug filename
-            const cleanName = rawName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+            const cleanName =
+              rawName
+                .toLowerCase()
+                .replace(/[^a-z0-9_-]+/g, '-')
+                .replace(/^-+|-+$/g, '') || 'upload';
             const webpFile = new File([blob], `${cleanName}.webp`, {
               type: 'image/webp',
               lastModified: Date.now(),
