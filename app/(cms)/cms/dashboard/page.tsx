@@ -13,6 +13,7 @@ import {
   DynamicSectionInput,
   ReviewItem,
   ArtworkGuide,
+  SiteBranding,
 } from '@/lib/types';
 import {
   getProducts,
@@ -35,6 +36,7 @@ import {
   invalidateReviewsCache,
   purgeDummyDataFromFirestore,
   getArtworkGuides,
+  getSiteBranding,
 } from '@/lib/db';
 import { CMSSidebar, CMSTab } from '@/components/cms/CMSSidebar';
 import { ProductManager } from '@/components/cms/ProductManager';
@@ -44,6 +46,7 @@ import { InquiryInbox } from '@/components/cms/InquiryInbox';
 import { HeroBannerManager } from '@/components/cms/HeroBannerManager';
 import { ReviewManager } from '@/components/cms/ReviewManager';
 import { ArtworkGuideManager } from '@/components/cms/ArtworkGuideManager';
+import { LogoManager } from '@/components/cms/LogoManager';
 import { Button } from '@/components/ui/Button';
 import {
   Package,
@@ -80,6 +83,7 @@ export default function CMSDashboardPage() {
   const [inquiries, setInquiries] = useState<Inquiry[]>([]);
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
   const [artworkGuides, setArtworkGuides] = useState<ArtworkGuide[]>([]);
+  const [siteBranding, setSiteBranding] = useState<SiteBranding | null>(null);
   const [loadingData, setLoadingData] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
@@ -96,13 +100,17 @@ export default function CMSDashboardPage() {
     setLoadingData(true);
     invalidateReviewsCache();
     try {
-      const [prods, cats, inqs, secs, revs, guides] = await Promise.all([
+      const [prods, cats, inqs, secs, revs, guides, branding] = await Promise.all([
         getProducts(undefined, true),
         getCategories(),
         getInquiries(),
         getLandingSections(),
         getReviews(),
         getArtworkGuides(true),
+        fetch('/api/branding', { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => d?.branding || null)
+          .catch(() => getSiteBranding().catch(() => null)),
       ]);
       setProducts(prods || []);
       setCategories(cats || []);
@@ -110,6 +118,7 @@ export default function CMSDashboardPage() {
       setLandingSections(secs || []);
       setReviews(revs || []);
       setArtworkGuides(guides || []);
+      setSiteBranding(branding);
     } catch (err) {
       console.error('Failed to load CMS data:', err);
     } finally {
@@ -327,6 +336,7 @@ export default function CMSDashboardPage() {
                 {activeTab === 'artwork-guides' && 'Artwork Guides & Technical Prepress Specs'}
                 {activeTab === 'inquiries' && 'Leads & Callback Inquiries'}
                 {activeTab === 'reviews' && 'Customer Reviews & Feedback (Google & Trustpilot)'}
+                {activeTab === 'branding' && 'Website Logo & Brand Assets'}
               </h1>
             </div>
           </div>
@@ -589,6 +599,14 @@ export default function CMSDashboardPage() {
                 <ReviewManager
                   initialReviews={reviews}
                   onRefreshData={refreshData}
+                />
+              )}
+
+              {/* 9. Site Logo & Branding Tab */}
+              {activeTab === 'branding' && (
+                <LogoManager
+                  initialBranding={siteBranding}
+                  onBrandingUpdated={setSiteBranding}
                 />
               )}
             </>

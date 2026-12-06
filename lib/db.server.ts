@@ -7,6 +7,7 @@ import {
   QuantityTier,
   ReviewInput,
   ReviewItem,
+  SiteBranding,
 } from './types';
 import { cleanFirestoreData, slugify } from './utils';
 
@@ -424,4 +425,62 @@ export async function logAdminAudit(entry: {
   } catch (err) {
     console.warn('Could not write admin audit log via Admin SDK:', err);
   }
+}
+
+const DEFAULT_SITE_BRANDING: SiteBranding = {
+  logoUrl: '',
+  footerLogoUrl: '',
+  logoAlt: 'Print Today UK',
+};
+
+export async function getSiteBranding(): Promise<SiteBranding | null> {
+  if (!hasAdminSdkCredentials()) {
+    return null;
+  }
+
+  const db = await getAdminDb();
+  const docSnap = await db.collection('site_settings').doc('branding').get();
+  if (!docSnap.exists) {
+    return null;
+  }
+
+  const data = docSnap.data() || {};
+  return {
+    ...DEFAULT_SITE_BRANDING,
+    logoUrl: typeof data.logoUrl === 'string' ? data.logoUrl : '',
+    footerLogoUrl: typeof data.footerLogoUrl === 'string' ? data.footerLogoUrl : '',
+    logoAlt:
+      typeof data.logoAlt === 'string' && data.logoAlt.trim()
+        ? data.logoAlt.trim()
+        : DEFAULT_SITE_BRANDING.logoAlt,
+    updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : undefined,
+    updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+  };
+}
+
+export async function saveSiteBranding(
+  input: Partial<SiteBranding>
+): Promise<SiteBranding> {
+  if (!hasAdminSdkCredentials()) {
+    throw new Error('Firebase Admin SDK credentials are not configured on this server.');
+  }
+
+  const payload: SiteBranding = {
+    logoUrl: typeof input.logoUrl === 'string' ? input.logoUrl.trim() : '',
+    footerLogoUrl:
+      typeof input.footerLogoUrl === 'string' ? input.footerLogoUrl.trim() : '',
+    logoAlt:
+      (typeof input.logoAlt === 'string' ? input.logoAlt.trim() : '') ||
+      DEFAULT_SITE_BRANDING.logoAlt,
+    updatedAt: Date.now(),
+    updatedBy: typeof input.updatedBy === 'string' ? input.updatedBy : undefined,
+  };
+
+  const db = await getAdminDb();
+  await db
+    .collection('site_settings')
+    .doc('branding')
+    .set(cleanFirestoreData(payload));
+
+  return payload;
 }

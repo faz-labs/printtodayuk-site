@@ -17,6 +17,7 @@ import {
   House,
   Star,
   BookOpen,
+  PaintBrush,
 } from '@phosphor-icons/react';
 
 export type CMSTab =
@@ -27,7 +28,8 @@ export type CMSTab =
   | 'banners'
   | 'artwork-guides'
   | 'inquiries'
-  | 'reviews';
+  | 'reviews'
+  | 'branding';
 
 interface CMSSidebarProps {
   activeTab: CMSTab;
@@ -107,6 +109,12 @@ export function CMSSidebar({
       icon: Star,
       badge: reviewsCount > 0 ? reviewsCount : null,
       badgeColor: 'bg-amber-500 text-white',
+    },
+    {
+      id: 'branding' as const,
+      label: 'Site Logo & Branding',
+      icon: PaintBrush,
+      badge: null,
     },
   ];
 

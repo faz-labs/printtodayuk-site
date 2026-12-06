@@ -1,0 +1,667 @@
+'use client';
+
+import React, { useState, useEffect, useCallback } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  PaintBrush,
+  UploadSimple,
+  CloudArrowUp,
+  CheckCircle,
+  WarningCircle,
+  ArrowCounterClockwise,
+  Trash,
+  FloppyDisk,
+  Link as LinkIcon,
+  Eye,
+  Monitor,
+  Layout,
+  Sparkle,
+} from '@phosphor-icons/react';
+import { SiteBranding } from '@/lib/types';
+import { getAdminAuthHeaders } from '@/lib/auth-context';
+import { saveLocalSiteBranding } from '@/lib/db';
+import { convertAndOptimizeImage } from '@/lib/image-optimizer';
+
+const DEFAULT_FALLBACK_LOGO = '/images/logo.png?v=2';
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+interface S3StatusInfo {
+  isConfigured: boolean;
+  region?: string | null;
+  bucketName?: string | null;
+  cloudFrontDomain?: string | null;
+  folder?: string | null;
+}
+
+interface LogoManagerProps {
+  initialBranding?: SiteBranding | null;
+  onBrandingUpdated?: (branding: SiteBranding) => void;
+}
+
+export function LogoManager({
+  initialBranding,
+  onBrandingUpdated,
+}: LogoManagerProps) {
+  const [logoUrl, setLogoUrl] = useState(initialBranding?.logoUrl || '');
+  const [footerLogoUrl, setFooterLogoUrl] = useState(initialBranding?.footerLogoUrl || '');
+  const [logoAlt, setLogoAlt] = useState(initialBranding?.logoAlt || 'Print Today UK');
+  const [updatedAt, setUpdatedAt] = useState<number | undefined>(initialBranding?.updatedAt);
+  const [updatedBy, setUpdatedBy] = useState<string | undefined>(initialBranding?.updatedBy);
+
+  const [s3Status, setS3Status] = useState<S3StatusInfo | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [uploadingTarget, setUploadingTarget] = useState<'main' | 'footer' | null>(null);
+  const [dragTarget, setDragTarget] = useState<'main' | 'footer' | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [previewSurface, setPreviewSurface] = useState<'brand' | 'checker' | 'dark'>('brand');
+  const [mainPreviewError, setMainPreviewError] = useState(false);
+  const [footerPreviewError, setFooterPreviewError] = useState(false);
+
+  const applyBrandingState = useCallback(
+    (branding: SiteBranding, notifyParent = false) => {
+      setLogoUrl(branding.logoUrl || '');
+      setFooterLogoUrl(branding.footerLogoUrl || '');
+      setLogoAlt(branding.logoAlt || 'Print Today UK');
+      setUpdatedAt(branding.updatedAt);
+      setUpdatedBy(branding.updatedBy);
+      saveLocalSiteBranding(branding);
+      if (notifyParent && onBrandingUpdated) {
+        onBrandingUpdated(branding);
+      }
+    },
+    [onBrandingUpdated]
+  );
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadInitialState() {
+      setIsLoading(true);
+      try {
+        const [brandingRes, authHeaders] = await Promise.all([
+          fetch('/api/branding', { cache: 'no-store' }),
+          getAdminAuthHeaders().catch(() => ({} as Record<string, string>)),
+        ]);
+
+        if (active && brandingRes.ok) {
+          const data = await brandingRes.json();
+          if (data?.branding) {
+            applyBrandingState(data.branding, true);
+          }
+        }
+
+        if (Object.keys(authHeaders).length > 0) {
+          const s3Res = await fetch('/api/upload', {
+            method: 'GET',
+            headers: authHeaders,
+            cache: 'no-store',
+          });
+          if (active && s3Res.ok) {
+            const s3Data = await s3Res.json();
+            setS3Status(s3Data);
+          }
+        }
+      } catch (err) {
+        console.error('Failed to initialize LogoManager:', err);
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    }
+
+    loadInitialState();
+    return () => {
+      active = false;
+    };
+  }, [applyBrandingState]);
+
+  useEffect(() => {
+    setMainPreviewError(false);
+  }, [logoUrl]);
+
+  useEffect(() => {
+    setFooterPreviewError(false);
+  }, [footerLogoUrl, logoUrl]);
+
+  const persistBranding = async (next: {
+    logoUrl: string;
+    footerLogoUrl: string;
+    logoAlt: string;
+  }, successMessage: string): Promise<boolean> => {
+    setIsSaving(true);
+    setNotice(null);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch('/api/branding', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...headers,
+        },
+        body: JSON.stringify(next),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.branding) {
+        throw new Error(data?.error || 'Failed to save branding settings.');
+      }
+
+      applyBrandingState(data.branding, true);
+      setNotice({ type: 'success', text: successMessage });
+      return true;
+    } catch (err: any) {
+      setNotice({
+        type: 'error',
+        text: err?.message || 'Could not save website logo settings.',
+      });
+      return false;
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleLogoUpload = async (target: 'main' | 'footer', file?: File | null) => {
+    if (!file) return;
+    setNotice(null);
+
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setNotice({
+        type: 'error',
+        text: 'Logo file is larger than 15 MB. Please upload a smaller PNG, SVG, WebP, or JPG.',
+      });
+      return;
+    }
+
+    setUploadingTarget(target);
+    try {
+      const optimizedFile = await convertAndOptimizeImage(file, 2560, 0.94);
+      const formData = new FormData();
+      formData.append('file', optimizedFile);
+
+      const headers = await getAdminAuthHeaders();
+      const uploadRes = await fetch('/api/upload', {
+        method: 'POST',
+        headers,
+        body: formData,
+      });
+
+      const uploadData = await uploadRes.json().catch(() => ({}));
+      if (!uploadRes.ok) {
+        throw new Error(uploadData?.error || 'AWS S3 upload failed.');
+      }
+
+      const uploadedUrl: string =
+        uploadData?.urls?.[0] || uploadData?.files?.[0]?.url || uploadData?.url || '';
+      if (!uploadedUrl) {
+        throw new Error('Upload succeeded but no asset URL was returned.');
+      }
+
+      const nextPayload = {
+        logoUrl: target === 'main' ? uploadedUrl : logoUrl.trim(),
+        footerLogoUrl: target === 'footer' ? uploadedUrl : footerLogoUrl.trim(),
+        logoAlt: logoAlt.trim() || 'Print Today UK',
+      };
+
+      setLogoUrl(nextPayload.logoUrl);
+      setFooterLogoUrl(nextPayload.footerLogoUrl);
+
+      await persistBranding(
+        nextPayload,
+        target === 'main'
+          ? 'New site logo uploaded to AWS S3 (Print Today/) and published live!'
+          : 'Footer logo uploaded to AWS S3 (Print Today/) and published live!'
+      );
+    } catch (err: any) {
+      console.error('Logo upload failed:', err);
+      setNotice({
+        type: 'error',
+        text: err?.message || 'Failed to upload logo to AWS S3.',
+      });
+    } finally {
+      setUploadingTarget(null);
+      setDragTarget(null);
+    }
+  };
+
+  const handleSaveManual = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await persistBranding(
+      {
+        logoUrl: logoUrl.trim(),
+        footerLogoUrl: footerLogoUrl.trim(),
+        logoAlt: logoAlt.trim() || 'Print Today UK',
+      },
+      'Website logo & branding settings saved live.'
+    );
+  };
+
+  const handleClearFooterOverride = async () => {
+    await persistBranding(
+      {
+        logoUrl: logoUrl.trim(),
+        footerLogoUrl: '',
+        logoAlt: logoAlt.trim() || 'Print Today UK',
+      },
+      'Footer override cleared. Storefront footer now shares the main header logo.'
+    );
+  };
+
+  const handleResetToDefault = async () => {
+    if (!confirm('Reset the website logo back to the built-in default Print Today UK logo?')) {
+      return;
+    }
+
+    setIsResetting(true);
+    setNotice(null);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch('/api/branding', {
+        method: 'DELETE',
+        headers,
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.branding) {
+        throw new Error(data?.error || 'Failed to reset logo.');
+      }
+
+      applyBrandingState(data.branding, true);
+      setNotice({
+        type: 'success',
+        text: 'Website logo reset to default (/images/logo.png).',
+      });
+    } catch (err: any) {
+      setNotice({
+        type: 'error',
+        text: err?.message || 'Failed to reset website logo.',
+      });
+    } finally {
+      setIsResetting(false);
+    }
+  };
+
+  const activeMainLogo = logoUrl.trim() || DEFAULT_FALLBACK_LOGO;
+  const activeFooterLogo = footerLogoUrl.trim() || logoUrl.trim() || DEFAULT_FALLBACK_LOGO;
+  const previewSurfaceClass =
+    previewSurface === 'dark'
+      ? 'bg-slate-900 border-slate-800'
+      : previewSurface === 'checker'
+      ? 'bg-[linear-gradient(45deg,#f1f5f9_25%,transparent_25%),linear-gradient(-45deg,#f1f5f9_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#f1f5f9_75%),linear-gradient(-45deg,transparent_75%,#f1f5f9_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0] bg-white border-slate-200'
+      : 'bg-white border-slate-200';
+
+  if (isLoading) {
+    return (
+      <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center shadow-sm">
+        <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#012169]/5 text-[#012169] mb-4">
+          <PaintBrush size={24} className="animate-pulse" />
+        </div>
+        <p className="text-sm font-bold text-slate-800">Loading brand logo settings...</p>
+        <p className="text-xs text-slate-500 mt-1">Checking Firestore branding config and AWS S3 storage.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Header Banner */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-[#012169] text-white flex items-center justify-center shrink-0 shadow-md shadow-[#012169]/20">
+              <PaintBrush size={24} weight="duotone" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-xl font-black text-slate-900">Site Logo &amp; Branding</h2>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-0.5 text-[11px] font-bold text-emerald-700">
+                  <CloudArrowUp size={14} weight="bold" />
+                  AWS S3: {s3Status?.bucketName ? `${s3Status.bucketName}/Print Today/` : 'Print Today/'}
+                </span>
+              </div>
+              <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-2xl">
+                Upload a PNG, SVG, or WebP logo directly to your AWS S3 directory (<code className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[11px]">Print Today/</code>). Uploaded logos update both the storefront header navbar and footer immediately.
+              </p>
+              {updatedAt && (
+                <p className="text-[11px] font-semibold text-slate-400 mt-2">
+                  Last published {new Date(updatedAt).toLocaleString()}
+                  {updatedBy ? ` by ${updatedBy}` : ''}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleResetToDefault}
+              disabled={isResetting || isSaving || (!logoUrl && !footerLogoUrl)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 hover:border-slate-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              <ArrowCounterClockwise size={15} />
+              {isResetting ? 'Resetting...' : 'Reset to Default'}
+            </button>
+          </div>
+        </div>
+
+        <AnimatePresence mode="wait">
+          {notice && (
+            <motion.div
+              key={notice.text}
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              className={`mt-5 flex items-center gap-3 rounded-2xl border px-4 py-3 text-xs font-bold ${
+                notice.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              {notice.type === 'success' ? (
+                <CheckCircle size={18} weight="fill" className="text-emerald-600 shrink-0" />
+              ) : (
+                <WarningCircle size={18} weight="fill" className="text-rose-600 shrink-0" />
+              )}
+              <span>{notice.text}</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {s3Status && !s3Status.isConfigured && (
+          <div className="mt-4 flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800">
+            <WarningCircle size={18} weight="fill" className="text-amber-600 shrink-0" />
+            <span>
+              AWS S3 credentials are not configured in this environment. You can still enter an external HTTPS or local logo path below, or add S3 environment variables to enable direct S3 uploads.
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Live Storefront Previews */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Eye size={18} className="text-[#012169]" weight="bold" />
+            <h3 className="text-sm font-black text-slate-900">Live Storefront Preview</h3>
+          </div>
+          <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-1">
+            {(
+              [
+                { id: 'brand', label: 'White' },
+                { id: 'checker', label: 'Transparent Grid' },
+                { id: 'dark', label: 'Dark Contrast' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setPreviewSurface(opt.id)}
+                className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                  previewSurface === opt.id
+                    ? 'bg-white text-[#012169] shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {/* Header Navbar Preview */}
+          <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-50">
+            <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between bg-slate-100/70">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-600">
+                <Monitor size={14} weight="bold" />
+                Header Navbar Preview
+              </span>
+              <span className="text-[10px] font-bold text-slate-500">
+                {logoUrl.trim() ? 'Custom S3 / URL' : 'Default (/images/logo.png)'}
+              </span>
+            </div>
+            <div className={`px-5 py-6 flex items-center justify-between gap-4 border-b transition-colors ${previewSurfaceClass}`}>
+              {!mainPreviewError ? (
+                <img
+                  src={activeMainLogo}
+                  alt={logoAlt || 'Print Today UK'}
+                  className="h-10 w-auto max-w-[190px] object-contain block"
+                  onError={() => setMainPreviewError(true)}
+                />
+              ) : (
+                <div className="flex items-center gap-2 text-xs font-bold text-rose-600">
+                  <WarningCircle size={16} />
+                  <span>Preview failed to load</span>
+                </div>
+              )}
+              <div className="hidden sm:flex items-center gap-2 opacity-40">
+                <span className="h-2.5 w-16 rounded-full bg-slate-300" />
+                <span className="h-2.5 w-20 rounded-full bg-slate-300" />
+                <span className="h-7 w-20 rounded-lg bg-[#D81B60]" />
+              </div>
+            </div>
+          </div>
+
+          {/* Footer Preview */}
+          <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-50">
+            <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between bg-slate-100/70">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-600">
+                <Layout size={14} weight="bold" />
+                Footer Logo Preview
+              </span>
+              <span className="text-[10px] font-bold text-slate-500">
+                {footerLogoUrl.trim()
+                  ? 'Custom Footer Override'
+                  : logoUrl.trim()
+                  ? 'Using Main Logo'
+                  : 'Default (/images/logo.png)'}
+              </span>
+            </div>
+            <div className={`px-5 py-6 flex items-center justify-between gap-4 border-b transition-colors ${previewSurfaceClass}`}>
+              {!footerPreviewError ? (
+                <img
+                  src={activeFooterLogo}
+                  alt={logoAlt || 'Print Today UK'}
+                  className="h-9.5 w-auto max-w-[175px] object-contain block"
+                  onError={() => setFooterPreviewError(true)}
+                />
+              ) : (
+                <div className="flex items-center gap-2 text-xs font-bold text-rose-600">
+                  <WarningCircle size={16} />
+                  <span>Footer preview failed to load</span>
+                </div>
+              )}
+              <div className="hidden sm:flex items-center gap-2 opacity-40">
+                <span className="h-6 w-6 rounded-lg bg-slate-300" />
+                <span className="h-6 w-6 rounded-lg bg-slate-300" />
+                <span className="h-6 w-6 rounded-lg bg-slate-300" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Upload Dropzones */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {(
+          [
+            {
+              key: 'main' as const,
+              title: 'Main Website Logo (Header & Default)',
+              subtitle:
+                'Transparent PNG or crisp SVG recommended (e.g. 380x96px). Automatically optimized while preserving transparency and vector crispness.',
+              currentUrl: logoUrl,
+              badge: 'Primary Logo',
+            },
+            {
+              key: 'footer' as const,
+              title: 'Optional Footer Logo Override',
+              subtitle:
+                'Only needed if your footer should use a different logo variation. Leave blank to automatically mirror the Main Logo.',
+              currentUrl: footerLogoUrl,
+              badge: 'Optional',
+            },
+          ]
+        ).map((zone) => {
+          const isUploading = uploadingTarget === zone.key;
+          const isDragging = dragTarget === zone.key;
+
+          return (
+            <div
+              key={zone.key}
+              className="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm flex flex-col justify-between gap-4"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <h3 className="text-sm font-black text-slate-900">{zone.title}</h3>
+                  <span
+                    className={`text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full ${
+                      zone.key === 'main'
+                        ? 'bg-[#012169]/10 text-[#012169]'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {zone.badge}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 leading-relaxed">{zone.subtitle}</p>
+              </div>
+
+              <label
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragTarget(zone.key);
+                }}
+                onDragLeave={() => setDragTarget((prev) => (prev === zone.key ? null : prev))}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragTarget(null);
+                  const dropped = e.dataTransfer.files?.[0];
+                  handleLogoUpload(zone.key, dropped);
+                }}
+                className={`relative flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition-all cursor-pointer ${
+                  isDragging
+                    ? 'border-[#D81B60] bg-pink-50/60 scale-[1.01]'
+                    : 'border-slate-300 bg-slate-50/70 hover:border-[#012169] hover:bg-slate-50'
+                }`}
+              >
+                <input
+                  type="file"
+                  accept="image/png,image/svg+xml,image/jpeg,image/webp,image/avif"
+                  disabled={isUploading || isSaving}
+                  className="hidden"
+                  onChange={(e) => {
+                    const picked = e.target.files?.[0];
+                    handleLogoUpload(zone.key, picked);
+                    e.target.value = '';
+                  }}
+                />
+                <div className="w-11 h-11 rounded-2xl bg-white border border-slate-200 shadow-sm flex items-center justify-center text-[#012169] mb-3">
+                  {isUploading ? (
+                    <Sparkle size={20} className="animate-spin text-[#D81B60]" />
+                  ) : (
+                    <UploadSimple size={20} weight="bold" />
+                  )}
+                </div>
+                <p className="text-xs font-black text-slate-900">
+                  {isUploading
+                    ? 'Uploading to AWS S3 (Print Today/)...'
+                    : 'Click to choose logo file or drag & drop'}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  SVG, PNG (transparent), WebP, or JPG up to 15 MB
+                </p>
+              </label>
+
+              {zone.key === 'footer' && zone.currentUrl.trim() && (
+                <button
+                  type="button"
+                  onClick={handleClearFooterOverride}
+                  disabled={isSaving || isUploading}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 transition-colors cursor-pointer"
+                >
+                  <Trash size={14} />
+                  Clear Footer Override (Use Main Logo)
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* URL & Alt Text Fine-Tuning Form */}
+      <form
+        onSubmit={handleSaveManual}
+        className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-5"
+      >
+        <div>
+          <h3 className="text-sm font-black text-slate-900">Logo URLs &amp; Accessibility Alt Text</h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Uploading automatically fills and saves these fields. You can also edit URLs or alt text directly and save.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-bold text-slate-700">Main Logo URL</label>
+            <div className="relative">
+              <LinkIcon
+                size={15}
+                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="text"
+                value={logoUrl}
+                onChange={(e) => setLogoUrl(e.target.value)}
+                placeholder="/images/logo.png?v=2 or https://..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2.5 text-xs font-mono text-slate-800 focus:border-[#012169] focus:bg-white focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-bold text-slate-700">
+              Footer Logo Override URL <span className="text-slate-400 font-normal">(optional)</span>
+            </label>
+            <div className="relative">
+              <LinkIcon
+                size={15}
+                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="text"
+                value={footerLogoUrl}
+                onChange={(e) => setFooterLogoUrl(e.target.value)}
+                placeholder="Leave blank to mirror Main Logo"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2.5 text-xs font-mono text-slate-800 focus:border-[#012169] focus:bg-white focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div className="flex-1 space-y-1.5">
+            <label className="block text-xs font-bold text-slate-700">Logo Alt Text</label>
+            <input
+              type="text"
+              value={logoAlt}
+              maxLength={160}
+              onChange={(e) => setLogoAlt(e.target.value)}
+              placeholder="Print Today UK"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-800 focus:border-[#012169] focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={isSaving || uploadingTarget !== null}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#012169] px-5 py-2.5 text-xs font-black text-white shadow-sm hover:bg-[#022d8a] disabled:opacity-60 transition-colors cursor-pointer shrink-0"
+          >
+            <FloppyDisk size={16} weight="bold" />
+            {isSaving ? 'Saving Branding...' : 'Save Branding Settings'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

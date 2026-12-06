@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -17,6 +17,8 @@ import {
   Clock,
 } from '@phosphor-icons/react';
 import { SOCIAL_PROFILES } from '@/lib/geo-aeo-schemas';
+import { SiteBranding } from '@/lib/types';
+import { useSiteBranding } from '@/lib/useSiteBranding';
 import { useCallMe } from './CallMeContext';
 
 const SOCIAL_ICON_CONFIG = {
@@ -47,9 +49,21 @@ const SOCIAL_ICON_CONFIG = {
   },
 } as const;
 
-export function Footer() {
+export function Footer({ initialBranding }: { initialBranding?: SiteBranding | null } = {}) {
   const { openCallMe } = useCallMe();
   const [activeModal, setActiveModal] = useState<{ title: string; content: string } | null>(null);
+  const branding = useSiteBranding(initialBranding);
+  const customFooterLogo = (branding.footerLogoUrl || branding.logoUrl || '').trim();
+  const hasCustomFooterLogo = customFooterLogo.length > 0;
+  const activeFooterLogo = customFooterLogo || '/images/logo.png?v=2';
+  const footerLogoAlt = branding.logoAlt || 'Print Today UK';
+  const [footerLogoError, setFooterLogoError] = useState(false);
+
+  useEffect(() => {
+    setFooterLogoError(false);
+    const fallbackEl = document.getElementById('footer-brand-text-logo');
+    if (fallbackEl) fallbackEl.style.display = '';
+  }, [activeFooterLogo]);
 
   const handleInfo = (title: string, content: string) => {
     setActiveModal({ title, content });
@@ -511,15 +525,23 @@ export function Footer() {
           <div className="flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left">
             <Link href="/" className="flex items-center gap-2.5 group shrink-0">
               <img
-                src="/images/logo.png?v=2"
-                srcSet="/images/logo.png?v=2 1x, /images/logo@2x.png?v=2 2x"
-                alt="Print Today UK"
+                src={activeFooterLogo}
+                srcSet={
+                  hasCustomFooterLogo
+                    ? undefined
+                    : '/images/logo.png?v=2 1x, /images/logo@2x.png?v=2 2x'
+                }
+                alt={footerLogoAlt}
                 width={170}
                 height={44}
-                className="h-8 sm:h-9.5 w-auto max-w-[165px] object-contain block transition-transform group-hover:scale-[1.02]"
+                className={
+                  footerLogoError
+                    ? 'hidden'
+                    : 'h-8 sm:h-9.5 w-auto max-w-[165px] object-contain block transition-transform group-hover:scale-[1.02]'
+                }
                 style={{ imageRendering: '-webkit-optimize-contrast' }}
-                onError={(e) => {
-                  e.currentTarget.style.display = 'none';
+                onError={() => {
+                  setFooterLogoError(true);
                   const fallbackEl = document.getElementById('footer-brand-text-logo');
                   if (fallbackEl) fallbackEl.style.display = 'flex';
                 }}

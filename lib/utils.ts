@@ -52,6 +52,18 @@ export function isValidUrl(urlString?: string): boolean {
   }
 }
 
+/** Accepts empty reset values, safe relative paths (/...), or http/https URLs. */
+export function isSafeAssetUrl(urlString?: string): boolean {
+  if (urlString === undefined || urlString === '') return true;
+  if (typeof urlString !== 'string') return false;
+  const trimmed = urlString.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('/')) {
+    return !trimmed.startsWith('//') && !trimmed.includes('..');
+  }
+  return isValidUrl(trimmed);
+}
+
 /**
  * Strips all keys with `undefined` values recursively so Firestore never throws:
  * "unsupported field value: undefined found in field ..."

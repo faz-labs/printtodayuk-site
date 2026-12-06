@@ -26,6 +26,7 @@ import {
   ArtworkGuideInput,
   PriceMatrixConfig,
   QuantityTier,
+  SiteBranding,
 } from './types';
 import {
   INITIAL_CATEGORIES,
@@ -1801,5 +1802,83 @@ export async function deleteArtworkGuide(id: string): Promise<boolean> {
   }
 
   return true;
+}
+
+// ---------------- SITE BRANDING & LOGO SETTINGS ----------------
+
+export const SITE_BRANDING_STORAGE_KEY = 'print_today_branding';
+export const SITE_BRANDING_UPDATED_EVENT = 'print_today_branding_updated';
+
+const DEFAULT_SITE_BRANDING: SiteBranding = {
+  logoUrl: '',
+  footerLogoUrl: '',
+  logoAlt: 'Print Today UK',
+};
+
+export function getLocalSiteBranding(): SiteBranding | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(SITE_BRANDING_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      ...DEFAULT_SITE_BRANDING,
+      logoUrl: typeof parsed.logoUrl === 'string' ? parsed.logoUrl : '',
+      footerLogoUrl: typeof parsed.footerLogoUrl === 'string' ? parsed.footerLogoUrl : '',
+      logoAlt:
+        typeof parsed.logoAlt === 'string' && parsed.logoAlt.trim()
+          ? parsed.logoAlt.trim()
+          : DEFAULT_SITE_BRANDING.logoAlt,
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : undefined,
+      updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalSiteBranding(branding: SiteBranding): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const normalized: SiteBranding = {
+      ...DEFAULT_SITE_BRANDING,
+      ...branding,
+      logoAlt: (branding.logoAlt || '').trim() || DEFAULT_SITE_BRANDING.logoAlt,
+    };
+    localStorage.setItem(SITE_BRANDING_STORAGE_KEY, JSON.stringify(normalized));
+    window.dispatchEvent(
+      new CustomEvent(SITE_BRANDING_UPDATED_EVENT, { detail: normalized })
+    );
+  } catch {}
+}
+
+export async function getSiteBranding(): Promise<SiteBranding | null> {
+  if (isConfigured && db) {
+    try {
+      const snap = await getDoc(doc(db, 'site_settings', 'branding'));
+      if (snap.exists()) {
+        const data = snap.data() || {};
+        const branding: SiteBranding = {
+          ...DEFAULT_SITE_BRANDING,
+          logoUrl: typeof data.logoUrl === 'string' ? data.logoUrl : '',
+          footerLogoUrl: typeof data.footerLogoUrl === 'string' ? data.footerLogoUrl : '',
+          logoAlt:
+            typeof data.logoAlt === 'string' && data.logoAlt.trim()
+              ? data.logoAlt.trim()
+              : DEFAULT_SITE_BRANDING.logoAlt,
+          updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : undefined,
+          updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+        };
+        saveLocalSiteBranding(branding);
+        return branding;
+      }
+    } catch (error: any) {
+      if (error?.code !== 'permission-denied') {
+        console.warn('Firestore getSiteBranding error, using fallback:', error);
+      }
+    }
+  }
+  return getLocalSiteBranding();
 }
 

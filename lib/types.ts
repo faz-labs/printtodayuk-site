@@ -182,3 +182,11 @@ export interface ArtworkGuide {
 }
 
 export type ArtworkGuideInput = Omit<ArtworkGuide, 'id' | 'createdAt' | 'updatedAt'>;
+
+export interface SiteBranding {
+  logoUrl: string;
+  footerLogoUrl?: string;
+  logoAlt?: string;
+  updatedAt?: number;
+  updatedBy?: string;
+}

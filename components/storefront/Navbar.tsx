@@ -36,16 +36,22 @@ import {
 import { cn, formatCurrency, buildMoreProductsDirectory } from '@/lib/utils';
 import { useCallMe } from './CallMeContext';
 import { useSmoothScroll } from '@/components/providers/SmoothScrollProvider';
-import { CategoryConfig, Product } from '@/lib/types';
+import { CategoryConfig, Product, SiteBranding } from '@/lib/types';
 import { getCategories, getProducts, getLocalCategories, getLocalProducts } from '@/lib/db';
+import { useSiteBranding } from '@/lib/useSiteBranding';
 import { AllProductsMegaMenu } from './AllProductsMegaMenu';
 
 interface NavbarProps {
   initialCategories?: CategoryConfig[];
   initialProducts?: Product[];
+  initialBranding?: SiteBranding | null;
 }
 
-export function Navbar({ initialCategories = [], initialProducts = [] }: NavbarProps = {}) {
+export function Navbar({
+  initialCategories = [],
+  initialProducts = [],
+  initialBranding = null,
+}: NavbarProps = {}) {
   const pathname = usePathname();
   const router = useRouter();
   const { openCallMe } = useCallMe();
@@ -54,6 +60,18 @@ export function Navbar({ initialCategories = [], initialProducts = [] }: NavbarP
   const [promoModalOpen, setPromoModalOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [noticeModal, setNoticeModal] = useState<string | null>(null);
+  const branding = useSiteBranding(initialBranding);
+  const customLogoUrl = (branding.logoUrl || '').trim();
+  const hasCustomLogo = customLogoUrl.length > 0;
+  const activeLogoUrl = customLogoUrl || '/images/logo.png?v=2';
+  const logoAlt = branding.logoAlt || 'Print Today UK';
+  const [logoError, setLogoError] = useState(false);
+
+  useEffect(() => {
+    setLogoError(false);
+    const fallbackEl = document.getElementById('navbar-text-logo');
+    if (fallbackEl) fallbackEl.style.display = '';
+  }, [activeLogoUrl]);
 
   const [categories, setCategories] = useState<CategoryConfig[]>(() => {
     if (initialCategories && initialCategories.length > 0) return initialCategories;
@@ -296,15 +314,23 @@ export function Navbar({ initialCategories = [], initialProducts = [] }: NavbarP
             >
               <div className="relative flex items-center">
                 <img
-                  src="/images/logo.png?v=2"
-                  srcSet="/images/logo.png?v=2 1x, /images/logo@2x.png?v=2 2x"
-                  alt="Print Today UK"
+                  src={activeLogoUrl}
+                  srcSet={
+                    hasCustomLogo
+                      ? undefined
+                      : '/images/logo.png?v=2 1x, /images/logo@2x.png?v=2 2x'
+                  }
+                  alt={logoAlt}
                   width={190}
                   height={48}
-                  className="h-9 sm:h-10.5 w-auto max-w-[170px] sm:max-w-[185px] object-contain block transition-transform group-hover:scale-[1.02]"
+                  className={
+                    logoError
+                      ? 'hidden'
+                      : 'h-9 sm:h-10.5 w-auto max-w-[170px] sm:max-w-[185px] object-contain block transition-transform group-hover:scale-[1.02]'
+                  }
                   style={{ imageRendering: '-webkit-optimize-contrast' }}
-                  onError={(e) => {
-                    e.currentTarget.style.display = 'none';
+                  onError={() => {
+                    setLogoError(true);
                     const fallbackEl = document.getElementById('navbar-text-logo');
                     if (fallbackEl) fallbackEl.style.display = 'flex';
                   }}
