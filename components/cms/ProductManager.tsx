@@ -121,6 +121,15 @@ export function ProductManager({
 
   const fetchWithFreshAuth = async (url: string, init: RequestInit): Promise<Response> => {
     let headers = await getAdminAuthHeaders(false);
+    if (!headers.Authorization) {
+      headers = await getAdminAuthHeaders(true);
+    }
+    if (!headers.Authorization) {
+      throw new Error(
+        'No active admin auth token found in this browser session. Please sign out and log back in at /cms/login.'
+      );
+    }
+
     let res = await fetch(url, {
       ...init,
       headers: {
@@ -129,13 +138,13 @@ export function ProductManager({
       },
     });
     if (res.status === 401) {
-      headers = await getAdminAuthHeaders(true);
-      if (Object.keys(headers).length > 0) {
+      const refreshed = await getAdminAuthHeaders(true);
+      if (Object.keys(refreshed).length > 0) {
         res = await fetch(url, {
           ...init,
           headers: {
             ...(init.headers || {}),
-            ...headers,
+            ...refreshed,
           },
         });
       }

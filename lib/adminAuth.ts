@@ -135,12 +135,34 @@ export async function verifyAdminCredentials(
           error: 'Unauthorized: Admin claim required.',
         };
       }
+      return {
+        authenticated: false,
+        identity: 'anonymous',
+        error:
+          'Unauthorized: Server Firebase Admin SDK credentials (FIREBASE_ADMIN_PROJECT_ID, FIREBASE_ADMIN_CLIENT_EMAIL, FIREBASE_ADMIN_PRIVATE_KEY) are not configured on this server.',
+      };
     } catch (err: any) {
       const msg = String(err?.message || '');
+      const code = String(err?.code || '');
       if (msg.includes('Firebase Admin init failed')) {
         console.warn('Admin token verification unavailable:', msg);
+        return {
+          authenticated: false,
+          identity: 'anonymous',
+          error:
+            'Unauthorized: Server Firebase Admin SDK initialization failed (verify FIREBASE_ADMIN_* environment variables match this Firebase project).',
+        };
       }
-      // Invalid or expired Firebase ID token or Admin SDK init failure -> return 401
+      if (/aud|project|issuer/i.test(msg)) {
+        console.warn('Admin ID token project mismatch:', code || 'token-project-mismatch');
+        return {
+          authenticated: false,
+          identity: 'anonymous',
+          error:
+            'Unauthorized: Token verification failed against server Firebase project (ensure FIREBASE_ADMIN_PROJECT_ID matches NEXT_PUBLIC_FIREBASE_PROJECT_ID).',
+        };
+      }
+      // Invalid or expired Firebase ID token -> return generic 401
     }
   }
 
