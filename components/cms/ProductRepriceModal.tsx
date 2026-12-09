@@ -5,6 +5,8 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Product } from '@/lib/types';
 import { repriceProductData } from '@/lib/productImportEngine';
+import { getProductById } from '@/lib/db';
+import { getAdminAuthHeaders } from '@/lib/auth-context';
 import {
   CurrencyGbp,
   TrendUp,
@@ -27,30 +29,76 @@ export function ProductRepriceModal({
   onClose,
   onSaveRepriced,
 }: ProductRepriceModalProps) {
+  const [hydratedProduct, setHydratedProduct] = useState<Product | null>(product);
+  const [isHydrating, setIsHydrating] = useState(false);
   const [multiplier, setMultiplier] = useState<string>('1.30');
   const [floorPrice, setFloorPrice] = useState<string>('');
   const [isSaving, setIsSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    if (product) {
-      if (product.priceMultiplier) {
-        setMultiplier(String(product.priceMultiplier));
-      } else {
-        setMultiplier('1.30');
-      }
-      setFloorPrice('');
-      setNotice(null);
-    }
-  }, [product]);
+    const currentProduct = product;
+    setHydratedProduct(currentProduct);
+    if (!currentProduct || !isOpen) return;
 
+    if (currentProduct.priceMultiplier) {
+      setMultiplier(String(currentProduct.priceMultiplier));
+    } else {
+      setMultiplier('1.30');
+    }
+    setFloorPrice('');
+    setNotice(null);
+
+    const needsFullPricing =
+      currentProduct.pricingDataExternal ||
+      (!currentProduct.variantQuantityTiers && !currentProduct.priceMatrix);
+
+    if (!needsFullPricing) return;
+
+    let active = true;
+    const slugOrId = currentProduct.slug || currentProduct.id;
+    if (!slugOrId) return;
+
+    setIsHydrating(true);
+    (async () => {
+      try {
+        const headers = await getAdminAuthHeaders(false);
+        const res = await fetch(`/api/admin/products/${encodeURIComponent(slugOrId)}`, {
+          headers,
+          cache: 'no-store',
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (active && data?.product) {
+            setHydratedProduct(data.product);
+            setIsHydrating(false);
+            return;
+          }
+        }
+        const fallbackFull = await getProductById(currentProduct.id || slugOrId);
+        if (active && fallbackFull) {
+          setHydratedProduct(fallbackFull);
+        }
+      } catch (err) {
+        console.warn('Could not hydrate full product pricing for reprice modal:', err);
+      } finally {
+        if (active) setIsHydrating(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [product, isOpen]);
+
+  const effectiveProduct = hydratedProduct || product;
   const parsedMultiplier = parseFloat(multiplier) || 1.0;
   const parsedFloor = floorPrice ? parseFloat(floorPrice) : undefined;
 
   const repricedProduct = useMemo(() => {
-    if (!product) return null;
-    return repriceProductData(product, parsedMultiplier, parsedFloor);
-  }, [product, parsedMultiplier, parsedFloor]);
+    if (!effectiveProduct) return null;
+    return repriceProductData(effectiveProduct, parsedMultiplier, parsedFloor);
+  }, [effectiveProduct, parsedMultiplier, parsedFloor]);
 
   const handleApply = async () => {
     if (!repricedProduct) return;
@@ -66,17 +114,17 @@ export function ProductRepriceModal({
     }
   };
 
-  if (!product) return null;
+  if (!effectiveProduct) return null;
 
-  const originalPrice = product.sourcePrice || product.price || 0;
+  const originalPrice = effectiveProduct.sourcePrice || effectiveProduct.price || 0;
   const newPrice = repricedProduct?.price || 0;
-  const variantKeys = Object.keys(product.variantQuantityTiers || {});
+  const variantKeys = Object.keys(effectiveProduct.variantQuantityTiers || {});
 
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={`Process 6: Reprice Product (${product.title})`}
+      title={`Process 6: Reprice Product (${effectiveProduct.title})`}
       maxWidth="2xl"
     >
       <div className="space-y-5" data-testid="reprice-product-modal">
@@ -164,31 +212,35 @@ export function ProductRepriceModal({
             <div className="p-3 bg-slate-50 rounded-lg border">
               <div className="text-slate-400 text-[10px] font-bold uppercase">Variant Tables</div>
               <div className="text-sm font-bold text-slate-800 mt-1">
-                {variantKeys.length} tables will reprice
+                {isHydrating ? 'Loading tables...' : `${variantKeys.length} tables will reprice`}
               </div>
             </div>
 
             <div className="p-3 bg-slate-50 rounded-lg border">
               <div className="text-slate-400 text-[10px] font-bold uppercase">Price Matrix</div>
               <div className="text-sm font-bold text-slate-800 mt-1">
-                {product.priceMatrix ? `${Object.keys(product.priceMatrix.cells || {}).length} cells will reprice` : 'None'}
+                {isHydrating
+                  ? 'Loading matrix...'
+                  : effectiveProduct.priceMatrix
+                  ? `${Object.keys(effectiveProduct.priceMatrix.cells || {}).length} cells will reprice`
+                  : 'None'}
               </div>
             </div>
           </div>
 
           {/* Sample Tier Comparison */}
-          {product.quantityTiers && product.quantityTiers.length > 0 && (
+          {effectiveProduct.quantityTiers && effectiveProduct.quantityTiers.length > 0 && (
             <div className="border border-slate-200 rounded-lg overflow-hidden text-xs">
               <table className="w-full text-left">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-700 font-bold">
                   <tr>
                     <th className="p-2">Quantity</th>
                     <th className="p-2">Current Tier Price</th>
-                    <th className="p-2">Repriced (+{( (parsedMultiplier - 1) * 100).toFixed(0)}%)</th>
+                    <th className="p-2">Repriced (+{((parsedMultiplier - 1) * 100).toFixed(0)}%)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {product.quantityTiers.slice(0, 5).map((t, idx) => {
+                  {effectiveProduct.quantityTiers.slice(0, 5).map((t, idx) => {
                     const newT = repricedProduct?.quantityTiers?.[idx];
                     return (
                       <tr key={idx}>
@@ -223,7 +275,7 @@ export function ProductRepriceModal({
           <Button
             variant="uk-blue"
             size="sm"
-            disabled={isSaving}
+            disabled={isSaving || isHydrating}
             onClick={handleApply}
             data-testid="apply-reprice-btn"
           >

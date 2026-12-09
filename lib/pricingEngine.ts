@@ -813,6 +813,28 @@ export function resolvePriceMatrixTiers(
   };
 }
 
+export function resolveTurnaroundPercentages(
+  sameDayIncreasePercent?: number,
+  nextDayIncreasePercent?: number
+): { sameDayPct: number; nextDayPct: number } {
+  let sameDayPct =
+    typeof sameDayIncreasePercent === 'number' && !isNaN(sameDayIncreasePercent)
+      ? sameDayIncreasePercent
+      : 35.4;
+
+  const nextDayPct =
+    typeof nextDayIncreasePercent === 'number' && !isNaN(nextDayIncreasePercent)
+      ? nextDayIncreasePercent
+      : 7.4;
+
+  // Defensive sanity: Same Day Express must always command at least a premium above 1 Working Day
+  if (sameDayPct <= nextDayPct) {
+    sameDayPct = Math.max(sameDayPct, nextDayPct + 10.0, 35.4);
+  }
+
+  return { sameDayPct, nextDayPct };
+}
+
 /**
  * Generates an entire dynamic price matrix for any product and any combination of options.
  * Base price represents the cost of `minQuantity` items on Standard delivery.
@@ -866,20 +888,10 @@ export function generateDynamicPriceMatrix(
 
   // Turnaround speed multipliers
   // Configured via CMS product fields with industry standard fallbacks
-  let sameDayPct =
-    typeof sameDayIncreasePercent === 'number' && !isNaN(sameDayIncreasePercent)
-      ? sameDayIncreasePercent
-      : 35.4;
-
-  const nextDayPct =
-    typeof nextDayIncreasePercent === 'number' && !isNaN(nextDayIncreasePercent)
-      ? nextDayIncreasePercent
-      : 7.4;
-
-  // Defensive sanity: Same Day Express must always command at least a premium above 1 Working Day
-  if (sameDayPct <= nextDayPct) {
-    sameDayPct = Math.max(sameDayPct, nextDayPct + 10.0, 35.4);
-  }
+  const { sameDayPct, nextDayPct } = resolveTurnaroundPercentages(
+    sameDayIncreasePercent,
+    nextDayIncreasePercent
+  );
 
   const SPEED_SAME_DAY = 1.0 + sameDayPct / 100;
   const SPEED_NEXT_DAY = 1.0 + nextDayPct / 100;

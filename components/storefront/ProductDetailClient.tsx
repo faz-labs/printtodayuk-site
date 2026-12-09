@@ -29,7 +29,7 @@ import { formatCurrency } from '@/lib/utils';
 import { ImageWithFallback } from '@/components/storefront/ImageWithFallback';
 import { ProductCard } from '@/components/storefront/ProductCard';
 import { useCallMe } from '@/components/storefront/CallMeContext';
-import { getLocalProducts, getProductPricingData } from '@/lib/db';
+import { getLocalProducts, getProductPricingData, invalidateProductsCache } from '@/lib/db';
 import {
   getWorkingDueDates,
   calculatePrintWeight,
@@ -69,11 +69,21 @@ export function ProductDetailClient({
           (p.id && p.id.toLowerCase() === target)
       );
       if (found) {
-        setProduct((prev) => ({
-          ...found,
-          priceMatrix: found.priceMatrix || prev?.priceMatrix,
-          variantQuantityTiers: found.variantQuantityTiers || prev?.variantQuantityTiers,
-        }));
+        setProduct((prev) => {
+          const isNewerTimestamp =
+            Boolean(found.updatedAt && prev?.updatedAt && found.updatedAt > prev.updatedAt);
+          if (isNewerTimestamp) {
+            invalidateProductsCache();
+          }
+          return {
+            ...found,
+            priceMatrix:
+              found.priceMatrix || (isNewerTimestamp && found.pricingDataExternal ? undefined : prev?.priceMatrix),
+            variantQuantityTiers:
+              found.variantQuantityTiers ||
+              (isNewerTimestamp && found.pricingDataExternal ? undefined : prev?.variantQuantityTiers),
+          };
+        });
       }
     };
 

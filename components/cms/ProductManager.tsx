@@ -8,7 +8,23 @@ import { Modal } from '@/components/ui/Modal';
 import { ProductForm } from './ProductForm';
 import { ImageWithFallback } from '@/components/storefront/ImageWithFallback';
 import { formatCurrency, calculateDiscount, slugify } from '@/lib/utils';
-import { invalidateProductsCache, bulkUpdateProductStatus, getProductById } from '@/lib/db';
+import {
+  invalidateProductsCache,
+  bulkUpdateProductStatus,
+  getProductById,
+  getLocalProducts,
+  saveLocalProducts,
+} from '@/lib/db';
+import { getAdminAuthHeaders } from '@/lib/auth-context';
+import {
+  BulkTurnaroundRules,
+  TurnaroundAdjustmentRule,
+  adjustProductPricingData,
+  computeTurnaroundSummaryPrices,
+  filterProductsByAdjustmentScope,
+  normalizeQuantityTiers,
+  resolveBulkAdjustmentFactors,
+} from '@/lib/productImportEngine';
 import { ProductImportModal } from './ProductImportModal';
 import { ProductRepriceModal } from './ProductRepriceModal';
 import {
@@ -88,9 +104,44 @@ export function ProductManager({
   const [bulkScope, setBulkScope] = useState<'all' | 'category' | 'product'>('all');
   const [bulkCategory, setBulkCategory] = useState<string>(categories?.[0]?.name || 'Printing');
   const [bulkProductId, setBulkProductId] = useState<string>('');
+  const [adjustmentMode, setAdjustmentMode] = useState<'overall' | 'turnaround'>('overall');
   const [bulkDirection, setBulkDirection] = useState<'increase' | 'decrease'>('increase');
   const [bulkPercent, setBulkPercent] = useState<string>('10');
+  const [turnaroundInputs, setTurnaroundInputs] = useState<{
+    sameDay: { direction: 'increase' | 'decrease'; percent: string };
+    nextDay: { direction: 'increase' | 'decrease'; percent: string };
+    standard: { direction: 'increase' | 'decrease'; percent: string };
+  }>({
+    sameDay: { direction: 'increase', percent: '0' },
+    nextDay: { direction: 'increase', percent: '0' },
+    standard: { direction: 'increase', percent: '0' },
+  });
+  const [scaleOptionAddons, setScaleOptionAddons] = useState<boolean>(true);
   const [isApplyingBulk, setIsApplyingBulk] = useState(false);
+
+  const fetchWithFreshAuth = async (url: string, init: RequestInit): Promise<Response> => {
+    let headers = await getAdminAuthHeaders(false);
+    let res = await fetch(url, {
+      ...init,
+      headers: {
+        ...(init.headers || {}),
+        ...headers,
+      },
+    });
+    if (res.status === 401) {
+      headers = await getAdminAuthHeaders(true);
+      if (Object.keys(headers).length > 0) {
+        res = await fetch(url, {
+          ...init,
+          headers: {
+            ...(init.headers || {}),
+            ...headers,
+          },
+        });
+      }
+    }
+    return res;
+  };
 
   // Process 1 & Process 6 & Process 5 Modal & Selection States
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -111,133 +162,120 @@ export function ProductManager({
   }, [products, bulkProductId]);
 
   const targetBulkProducts = useMemo(() => {
-    if (bulkScope === 'all') {
-      return products;
-    }
-    if (bulkScope === 'product') {
-      const match = products.find((p) => (p.id || p.slug) === bulkProductId);
-      return match ? [match] : [];
-    }
-
-    const targetCat = (categories || []).find(
-      (c) =>
-        c.name.toLowerCase() === bulkCategory.toLowerCase() ||
-        c.slug?.toLowerCase() === bulkCategory.toLowerCase() ||
-        c.id?.toLowerCase() === bulkCategory.toLowerCase()
-    );
-
-    return products.filter((p) => {
-      const cat = (p.category || '').toLowerCase().trim();
-      const sub = (p.subcategory || '').toLowerCase().trim();
-      const target = bulkCategory.toLowerCase().trim();
-
-      if (cat === target || sub === target) return true;
-      if (slugify(cat) === slugify(target)) return true;
-
-      if (targetCat) {
-        const catName = (targetCat.name || '').toLowerCase().trim();
-        const catSlug = (targetCat.slug || '').toLowerCase().trim();
-        const catId = (targetCat.id || '').toLowerCase().trim();
-        if (cat === catName || cat === catSlug || cat === catId) return true;
-        if (slugify(cat) === slugify(catName) || slugify(cat) === slugify(catSlug)) return true;
-      }
-
-      return false;
+    return filterProductsByAdjustmentScope(products, bulkScope, {
+      categoryName: bulkCategory,
+      productId: bulkProductId,
+      categories,
     });
   }, [products, bulkScope, bulkCategory, bulkProductId, categories]);
 
   const parsedPercent = Math.max(0, parseFloat(bulkPercent) || 0);
   const effectivePct = bulkDirection === 'decrease' ? Math.min(95, parsedPercent) : parsedPercent;
-  const adjustmentFactor =
-    bulkDirection === 'increase'
-      ? 1 + effectivePct / 100
-      : Math.max(0.01, 1 - effectivePct / 100);
+
+  const parsedTurnaroundRules = useMemo<BulkTurnaroundRules>(() => {
+    const parseRule = (cfg: { direction: 'increase' | 'decrease'; percent: string }): TurnaroundAdjustmentRule | undefined => {
+      const pct = Math.max(0, parseFloat(cfg.percent) || 0);
+      if (pct <= 0) return undefined;
+      return {
+        direction: cfg.direction,
+        percent: cfg.direction === 'decrease' ? Math.min(95, pct) : pct,
+      };
+    };
+    return {
+      sameDay: parseRule(turnaroundInputs.sameDay),
+      nextDay: parseRule(turnaroundInputs.nextDay),
+      standard: parseRule(turnaroundInputs.standard),
+    };
+  }, [turnaroundInputs]);
+
+  const {
+    standardFactor,
+    nextDayFactor,
+    sameDayFactor,
+    hasAnyChange,
+  } = useMemo(
+    () =>
+      resolveBulkAdjustmentFactors({
+        adjustmentMode,
+        direction: bulkDirection,
+        percent: effectivePct,
+        turnaroundAdjustments: parsedTurnaroundRules,
+      }),
+    [adjustmentMode, bulkDirection, effectivePct, parsedTurnaroundRules]
+  );
+
+  const isStandardChanging = Math.abs(standardFactor - 1) > 1e-6;
+
+  const bulkSummaryDescriptor = useMemo(() => {
+    if (adjustmentMode === 'turnaround') {
+      const parts: string[] = [];
+      if (parsedTurnaroundRules.sameDay) {
+        parts.push(
+          `Same Day ${parsedTurnaroundRules.sameDay.direction === 'increase' ? '+' : '-'}${parsedTurnaroundRules.sameDay.percent}%`
+        );
+      }
+      if (parsedTurnaroundRules.nextDay) {
+        parts.push(
+          `1–2 Days ${parsedTurnaroundRules.nextDay.direction === 'increase' ? '+' : '-'}${parsedTurnaroundRules.nextDay.percent}%`
+        );
+      }
+      if (parsedTurnaroundRules.standard) {
+        parts.push(
+          `3–5 Days ${parsedTurnaroundRules.standard.direction === 'increase' ? '+' : '-'}${parsedTurnaroundRules.standard.percent}%`
+        );
+      }
+      return parts.join(', ') || 'No changes';
+    }
+    return `${bulkDirection === 'increase' ? '+' : '-'}${effectivePct}%`;
+  }, [adjustmentMode, parsedTurnaroundRules, bulkDirection, effectivePct]);
 
   const bulkPreviewItems = useMemo(() => {
     return targetBulkProducts.map((p) => {
-      const rawTiers = p.quantityTiers;
-      const tiersList: QuantityTier[] = Array.isArray(rawTiers)
-        ? rawTiers
-        : typeof rawTiers === 'string'
-        ? (() => { try { return JSON.parse(rawTiers); } catch { return []; } })()
-        : [];
-
+      const tiersList = normalizeQuantityTiers(p.quantityTiers);
       const oldPrice = p.price || tiersList[0]?.price || 0;
-      const newPrice = Math.max(0.5, Number((oldPrice * adjustmentFactor).toFixed(2)));
-      const priceDiff = Number((newPrice - oldPrice).toFixed(2));
+      const oldDiscounted =
+        p.discountedPrice && p.discountedPrice > 0 ? p.discountedPrice : undefined;
 
-      let oldDiscounted: number | undefined = undefined;
-      let newDiscounted: number | undefined = undefined;
-      if (p.discountedPrice && p.discountedPrice > 0) {
-        oldDiscounted = p.discountedPrice;
-        newDiscounted = Math.max(0.5, Number((oldDiscounted * adjustmentFactor).toFixed(2)));
-      }
-
-      // 1. Scale standard quantity tiers
-      const updatedQuantityTiers = tiersList.map((t, idx) => {
-        const rawPrice =
-          typeof t.price === 'number'
-            ? t.price
-            : typeof t.price === 'string'
-            ? parseFloat(t.price)
-            : NaN;
-        let tierPrice: number | undefined = undefined;
-        if (!isNaN(rawPrice) && rawPrice > 0) {
-          tierPrice = Math.max(0.5, Number((rawPrice * adjustmentFactor).toFixed(2)));
-        } else if (idx === 0) {
-          tierPrice = newPrice;
-        }
-        return {
-          ...t,
-          ...(tierPrice !== undefined ? { price: tierPrice } : {}),
-        };
+      const beforeSpeeds = computeTurnaroundSummaryPrices(p);
+      const adjusted = adjustProductPricingData(p, {
+        factor: standardFactor,
+        nextDayFactor,
+        sameDayFactor,
+        rounding: 'nearest',
+        minPrice: 0.5,
+        scaleOptionAddons,
+        trackMultiplier: false,
       });
+      const afterSpeeds = computeTurnaroundSummaryPrices(adjusted);
 
-      // 2. Scale all variant combination quantity tiers
-      const updatedVariantQuantityTiers: Record<string, QuantityTier[]> = {};
-      if (p.variantQuantityTiers) {
-        for (const [vKey, tiers] of Object.entries(p.variantQuantityTiers)) {
-          if (Array.isArray(tiers)) {
-            updatedVariantQuantityTiers[vKey] = tiers.map((t, tIdx) => {
-              const rawPrice =
-                typeof t.price === 'number'
-                  ? t.price
-                  : typeof t.price === 'string'
-                  ? parseFloat(t.price)
-                  : NaN;
-              if (!isNaN(rawPrice) && rawPrice > 0) {
-                return {
-                  ...t,
-                  price: Math.max(0.5, Number((rawPrice * adjustmentFactor).toFixed(2))),
-                };
-              }
-              if (tIdx === 0) {
-                return {
-                  ...t,
-                  price: newPrice,
-                };
-              }
-              return t;
-            });
-          }
-        }
-      }
+      const priceDiff = Number((adjusted.price - oldPrice).toFixed(2));
+      const optionAddonChanges = isStandardChanging
+        ? (p.customFields || []).reduce((acc, field, fi) => {
+            const nextOpts = adjusted.customFields?.[fi]?.options || [];
+            return (
+              acc +
+              (field.options || []).filter((opt, oi) => nextOpts[oi] && nextOpts[oi] !== opt).length
+            );
+          }, 0)
+        : 0;
 
       return {
         product: p,
         oldPrice,
-        newPrice,
+        newPrice: adjusted.price,
         priceDiff,
         oldDiscounted,
-        newDiscounted,
-        updatedQuantityTiers,
-        updatedVariantQuantityTiers,
+        newDiscounted: oldDiscounted !== undefined ? adjusted.discountedPrice : undefined,
+        beforeSpeeds,
+        afterSpeeds,
+        hasExternalPricing: Boolean(p.pricingDataExternal),
+        optionAddonChanges,
       };
     });
-  }, [targetBulkProducts, adjustmentFactor]);
+  }, [targetBulkProducts, standardFactor, nextDayFactor, sameDayFactor, scaleOptionAddons, isStandardChanging]);
 
   const handleApplyBulkPrices = async () => {
-    if (parsedPercent <= 0) {
+    if (!hasAnyChange) {
       showNotification('error', 'Please enter a percentage greater than 0.');
       return;
     }
@@ -246,53 +284,143 @@ export function ProductManager({
       return;
     }
 
-    const actionText = bulkDirection === 'increase' ? 'increase' : 'decrease';
     const scopeText =
       bulkScope === 'all'
         ? 'ALL products'
         : bulkScope === 'product'
         ? `product "${bulkPreviewItems[0]?.product.title || 'Selected'}"`
         : `category "${bulkCategory}"`;
-    const confirmPrompt = `Are you sure you want to ${actionText} prices by ${parsedPercent}% for ${bulkPreviewItems.length} product(s) in ${scopeText}?`;
+    const confirmPrompt = `Apply bulk price adjustment (${bulkSummaryDescriptor}) for ${bulkPreviewItems.length} product(s) in ${scopeText}?`;
     if (!window.confirm(confirmPrompt)) return;
 
     setIsApplyingBulk(true);
     let successCount = 0;
     let failedCount = 0;
+    let variantTablesUpdated = 0;
+    let matrixCellsUpdated = 0;
+    let optionAddonsUpdated = 0;
+
+    const clearLocalPricingCache = () => {
+      if (typeof window === 'undefined') return;
+      try {
+        for (const key of Object.keys(localStorage)) {
+          if (key.startsWith('print_today_pricing_')) {
+            localStorage.removeItem(key);
+          }
+        }
+      } catch {}
+    };
 
     try {
-      // Parallel batching: Process 6 products concurrently for fast, reliable updates
-      const batchSize = 6;
-      for (let i = 0; i < bulkPreviewItems.length; i += batchSize) {
-        const batch = bulkPreviewItems.slice(i, i + batchSize);
-        await Promise.all(
-          batch.map(async (item) => {
-            const targetId = item.product.id || item.product.slug;
-            if (!targetId) return;
+      const requestPayload = JSON.stringify({
+        scope: bulkScope,
+        adjustmentMode,
+        ...(adjustmentMode === 'turnaround'
+          ? { turnaroundAdjustments: parsedTurnaroundRules }
+          : { direction: bulkDirection, percent: effectivePct }),
+        categoryName: bulkCategory,
+        productId: bulkProductId,
+        categories,
+        scaleOptionAddons,
+      });
 
-            const updates: Partial<Product> = {
-              price: item.newPrice,
-              ...(item.newDiscounted !== undefined ? { discountedPrice: item.newDiscounted } : {}),
-              ...(item.updatedQuantityTiers && item.updatedQuantityTiers.length > 0
-                ? { quantityTiers: item.updatedQuantityTiers }
-                : {}),
-              ...(item.updatedVariantQuantityTiers &&
-              Object.keys(item.updatedVariantQuantityTiers).length > 0
-                ? { variantQuantityTiers: item.updatedVariantQuantityTiers }
-                : {}),
-            };
+      const apiRes = await fetchWithFreshAuth('/api/admin/products/bulk-price', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: requestPayload,
+      });
 
-            try {
-              await onUpdateProduct(targetId, updates);
-              successCount++;
-            } catch (err) {
-              console.error(`Failed to update ${item.product.title}:`, err);
-              failedCount++;
-            }
-          })
-        );
+      if (apiRes.status === 503) {
+        const batchSize = 4;
+        for (let i = 0; i < bulkPreviewItems.length; i += batchSize) {
+          const batch = bulkPreviewItems.slice(i, i + batchSize);
+          await Promise.all(
+            batch.map(async (item) => {
+              const targetId = item.product.id || item.product.slug;
+              if (!targetId) return;
+              try {
+                const fullProduct = isStandardChanging
+                  ? (await getProductById(targetId)) || item.product
+                  : item.product;
+                const adjusted = adjustProductPricingData(fullProduct, {
+                  factor: standardFactor,
+                  nextDayFactor,
+                  sameDayFactor,
+                  rounding: 'nearest',
+                  minPrice: 0.5,
+                  scaleOptionAddons,
+                  trackMultiplier: false,
+                });
+
+                const updates: Partial<Product> = {
+                  ...(adjusted.sameDayIncreasePercent !== undefined
+                    ? { sameDayIncreasePercent: adjusted.sameDayIncreasePercent }
+                    : {}),
+                  ...(adjusted.nextDayIncreasePercent !== undefined
+                    ? { nextDayIncreasePercent: adjusted.nextDayIncreasePercent }
+                    : {}),
+                };
+
+                if (isStandardChanging) {
+                  updates.price = adjusted.price;
+                  if (adjusted.discountedPrice !== undefined) {
+                    updates.discountedPrice = adjusted.discountedPrice;
+                  }
+                  if (adjusted.quantityTiers) updates.quantityTiers = adjusted.quantityTiers;
+                  if (adjusted.variantQuantityTiers) {
+                    updates.variantQuantityTiers = adjusted.variantQuantityTiers;
+                  }
+                  if (adjusted.priceMatrix) updates.priceMatrix = adjusted.priceMatrix;
+                  if (adjusted.customFields) updates.customFields = adjusted.customFields;
+                  if (fullProduct.pricingDataExternal) updates.pricingDataExternal = true;
+                }
+
+                await onUpdateProduct(targetId, updates);
+                successCount++;
+                if (isStandardChanging && adjusted.variantQuantityTiers) {
+                  variantTablesUpdated += Object.keys(adjusted.variantQuantityTiers).length;
+                }
+                if (isStandardChanging && adjusted.priceMatrix?.cells) {
+                  matrixCellsUpdated += Object.keys(adjusted.priceMatrix.cells).length;
+                }
+              } catch (err) {
+                console.error(`Failed to update ${item.product.title}:`, err);
+                failedCount++;
+              }
+            })
+          );
+        }
+      } else {
+        const apiData = await apiRes.json().catch(() => ({}));
+        if (!apiRes.ok) {
+          throw new Error(apiData?.error || `Bulk price adjustment failed (HTTP ${apiRes.status}).`);
+        }
+
+        successCount = Number(apiData.updatedCount || 0);
+        failedCount = Number(apiData.failedCount || 0);
+        const resultItems = Array.isArray(apiData.items) ? apiData.items : [];
+        for (const r of resultItems) {
+          variantTablesUpdated += Number(r.variantTablesUpdated || 0);
+          matrixCellsUpdated += Number(r.matrixCellsUpdated || 0);
+          optionAddonsUpdated += Number(r.optionAddonsUpdated || 0);
+        }
+
+        if (Array.isArray(apiData.updatedSummaries) && apiData.updatedSummaries.length > 0) {
+          const existingLocal = getLocalProducts();
+          const summaryMap = new Map<string, Product>();
+          for (const s of apiData.updatedSummaries as Product[]) {
+            if (s.id) summaryMap.set(s.id, s);
+            if (s.slug) summaryMap.set(s.slug, s);
+          }
+          const mergedLocal = (existingLocal.length > 0 ? existingLocal : products).map((p) => {
+            const updated = (p.id && summaryMap.get(p.id)) || (p.slug && summaryMap.get(p.slug));
+            return updated ? { ...p, ...updated } : p;
+          });
+          saveLocalProducts(mergedLocal);
+        }
       }
 
+      clearLocalPricingCache();
       invalidateProductsCache();
       if (onRefreshData) {
         try {
@@ -303,9 +431,18 @@ export function ProductManager({
       }
 
       if (failedCount === 0) {
+        const detailParts: string[] = [];
+        if (variantTablesUpdated > 0) detailParts.push(`${variantTablesUpdated} variant tables`);
+        if (matrixCellsUpdated > 0) detailParts.push(`${matrixCellsUpdated} matrix cells`);
+        if (optionAddonsUpdated > 0) detailParts.push(`${optionAddonsUpdated} option surcharges`);
+        const detailSuffix =
+          detailParts.length > 0
+            ? ` (including ${detailParts.join(', ')})`
+            : '';
+
         showNotification(
           'success',
-          `Successfully ${actionText}d prices by ${parsedPercent}% across ${successCount} products (including all quantity tables and variants).`
+          `Applied ${bulkSummaryDescriptor} across ${successCount} product(s)${detailSuffix}.`
         );
         setIsBulkPriceModalOpen(false);
       } else {
@@ -551,11 +688,34 @@ export function ProductManager({
   };
 
   const handleSaveRepricedProduct = async (repriced: Product) => {
-    const targetId = repriced.id || repriced.slug;
+    const targetId = repriced.slug || repriced.id;
     if (!targetId) return;
     try {
-      await onUpdateProduct(targetId, repriced);
-      showNotification('success', `Product "${repriced.title}" repriced successfully!`);
+      const apiRes = await fetchWithFreshAuth(`/api/admin/products/${encodeURIComponent(targetId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(repriced),
+      });
+
+      if (apiRes.ok) {
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.removeItem(`print_today_pricing_${repriced.id || ''}`);
+            localStorage.removeItem(`print_today_pricing_${repriced.slug || ''}`);
+          } catch {}
+        }
+      } else if (apiRes.status === 503 || apiRes.status === 404) {
+        await onUpdateProduct(repriced.id || targetId, repriced);
+      } else {
+        const errData = await apiRes.json().catch(() => ({}));
+        throw new Error(errData?.error || `Reprice failed (HTTP ${apiRes.status})`);
+      }
+
+      invalidateProductsCache();
+      showNotification(
+        'success',
+        `Product "${repriced.title}" repriced successfully (base, variants, and matrix)!`
+      );
       setRepriceProduct(null);
       if (onRefreshData) {
         await onRefreshData();
@@ -1019,11 +1179,10 @@ export function ProductManager({
                   <div className="text-[10px] text-slate-500">Category only</div>
                 </div>
                 <span className="text-xs font-black px-2 py-0.5 rounded-full bg-white border border-slate-200 shadow-xs">
-                  {products.filter(
-                    (p) =>
-                      p.category?.toLowerCase() === bulkCategory.toLowerCase() ||
-                      p.subcategory?.toLowerCase() === bulkCategory.toLowerCase()
-                  ).length}
+                  {filterProductsByAdjustmentScope(products, 'category', {
+                    categoryName: bulkCategory,
+                    categories,
+                  }).length}
                 </span>
               </button>
 
@@ -1058,20 +1217,9 @@ export function ProductManager({
                   className="w-full h-10 px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:outline-hidden focus:border-[#012169] cursor-pointer"
                 >
                   {(categories || []).filter((c) => c && c.name).map((c) => {
-                    const count = products.filter((p) => {
-                      const cat = (p.category || '').toLowerCase().trim();
-                      const sub = (p.subcategory || '').toLowerCase().trim();
-                      const cName = (c.name || '').toLowerCase().trim();
-                      const cSlug = (c.slug || '').toLowerCase().trim();
-                      const cId = (c.id || '').toLowerCase().trim();
-                      return (
-                        cat === cName ||
-                        cat === cSlug ||
-                        cat === cId ||
-                        sub === cName ||
-                        slugify(cat) === slugify(cName) ||
-                        slugify(cat) === slugify(cSlug)
-                      );
+                    const count = filterProductsByAdjustmentScope(products, 'category', {
+                      categoryName: c.name,
+                      categories,
                     }).length;
                     return (
                       <option key={c.name} value={c.name}>
@@ -1108,90 +1256,286 @@ export function ProductManager({
             )}
           </div>
 
-          {/* 2. Direction & Percentage */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Direction */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                2. Adjustment Direction
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setBulkDirection('increase')}
-                  className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                    bulkDirection === 'increase'
-                      ? 'bg-emerald-50 border-emerald-500 text-emerald-800 ring-2 ring-emerald-500/20 shadow-xs'
-                      : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
-                  }`}
-                >
-                  <TrendUp weight="bold" className="h-4 w-4 text-emerald-600" />
-                  <span>Increase (+)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBulkDirection('decrease')}
-                  className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                    bulkDirection === 'decrease'
-                      ? 'bg-rose-50 border-rose-500 text-rose-800 ring-2 ring-rose-500/20 shadow-xs'
-                      : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
-                  }`}
-                >
-                  <TrendDown weight="bold" className="h-4 w-4 text-rose-600" />
-                  <span>Decrease (-)</span>
-                </button>
-              </div>
-            </div>
+          {/* 2. Turnaround Target Mode */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
+              2. Delivery Speed Target Mode
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setAdjustmentMode('overall')}
+                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                  adjustmentMode === 'overall'
+                    ? 'bg-blue-50/80 border-[#012169] text-[#012169] ring-2 ring-[#012169]/20'
+                    : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                }`}
+              >
+                <div className="text-xs font-bold">All Delivery Speeds (%)</div>
+                <div className="text-[10px] text-slate-500 mt-0.5">
+                  Moves Same Day, 1–2 Working Days &amp; 3–5 Working Days equally
+                </div>
+              </button>
 
-            {/* Percentage Input */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                3. Percentage (%)
-              </label>
-              <div className="relative">
-                <input
-                  type="number"
-                  min="0.1"
-                  max={bulkDirection === 'decrease' ? '95' : '500'}
-                  step="0.5"
-                  value={bulkPercent}
-                  onChange={(e) => setBulkPercent(e.target.value)}
-                  placeholder="10"
-                  className="w-full h-10 pl-3.5 pr-8 rounded-xl border border-slate-200 bg-white text-xs font-black text-slate-900 focus:outline-hidden focus:border-[#012169]"
-                />
-                <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-black text-slate-400">
-                  %
-                </span>
-              </div>
-
-              {/* Quick Preset Pills */}
-              <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                {[5, 10, 15, 20, 25, 50].map((val) => (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => setBulkPercent(val.toString())}
-                    className={`text-[11px] px-2.5 py-0.5 rounded-lg border font-bold transition-all cursor-pointer ${
-                      bulkPercent === val.toString()
-                        ? 'bg-[#012169] text-white border-[#012169]'
-                        : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-                    }`}
-                  >
-                    {bulkDirection === 'increase' ? `+${val}%` : `-${val}%`}
-                  </button>
-                ))}
-              </div>
+              <button
+                type="button"
+                onClick={() => setAdjustmentMode('turnaround')}
+                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                  adjustmentMode === 'turnaround'
+                    ? 'bg-blue-50/80 border-[#012169] text-[#012169] ring-2 ring-[#012169]/20'
+                    : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                }`}
+              >
+                <div className="text-xs font-bold">By Turnaround Speed (Same Day / 1–2 Day / 3–5 Day)</div>
+                <div className="text-[10px] text-slate-500 mt-0.5">
+                  Adjust Same Day Express, 1–2 Working Days &amp; 3–5 Working Days separately
+                </div>
+              </button>
             </div>
           </div>
 
-          {/* 3. Live Price Preview */}
-          <div>
+          {/* 3. Direction & Percentage Inputs */}
+          {adjustmentMode === 'overall' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Direction */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
+                  3. Adjustment Direction
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBulkDirection('increase')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                      bulkDirection === 'increase'
+                        ? 'bg-emerald-50 border-emerald-500 text-emerald-800 ring-2 ring-emerald-500/20 shadow-xs'
+                        : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
+                    }`}
+                  >
+                    <TrendUp weight="bold" className="h-4 w-4 text-emerald-600" />
+                    <span>Increase (+)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkDirection('decrease')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                      bulkDirection === 'decrease'
+                        ? 'bg-rose-50 border-rose-500 text-rose-800 ring-2 ring-rose-500/20 shadow-xs'
+                        : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
+                    }`}
+                  >
+                    <TrendDown weight="bold" className="h-4 w-4 text-rose-600" />
+                    <span>Decrease (-)</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Percentage Input */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
+                  Percentage (%)
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    min="0.1"
+                    max={bulkDirection === 'decrease' ? '95' : '500'}
+                    step="0.5"
+                    value={bulkPercent}
+                    onChange={(e) => setBulkPercent(e.target.value)}
+                    placeholder="10"
+                    className="w-full h-10 pl-3.5 pr-8 rounded-xl border border-slate-200 bg-white text-xs font-black text-slate-900 focus:outline-hidden focus:border-[#012169]"
+                  />
+                  <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-black text-slate-400">
+                    %
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                  {[5, 10, 15, 20, 25, 50].map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setBulkPercent(val.toString())}
+                      className={`text-[11px] px-2.5 py-0.5 rounded-lg border font-bold transition-all cursor-pointer ${
+                        bulkPercent === val.toString()
+                          ? 'bg-[#012169] text-white border-[#012169]'
+                          : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                      }`}
+                    >
+                      {bulkDirection === 'increase' ? `+${val}%` : `-${val}%`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  3. Per-Turnaround Price Adjustments (0% = No Change)
+                </label>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {(
+                  [
+                    {
+                      key: 'sameDay' as const,
+                      title: 'Same Day Express',
+                      subtitle: 'Same-Day delivery column',
+                      badge: 'Column 1',
+                      badgeClass: 'bg-amber-100 text-amber-800',
+                    },
+                    {
+                      key: 'nextDay' as const,
+                      title: '1–2 Working Days',
+                      subtitle: '1 Working Day (Due +2 Days)',
+                      badge: 'Column 2',
+                      badgeClass: 'bg-blue-100 text-[#012169]',
+                    },
+                    {
+                      key: 'standard' as const,
+                      title: '3–5 Working Days',
+                      subtitle: 'Base, Starting From & variants',
+                      badge: 'Column 3',
+                      badgeClass: 'bg-slate-200 text-slate-700',
+                    },
+                  ]
+                ).map((tier) => {
+                  const state = turnaroundInputs[tier.key];
+                  const valNum = parseFloat(state.percent) || 0;
+                  return (
+                    <div
+                      key={tier.key}
+                      className={`p-3.5 rounded-xl border space-y-2.5 transition-colors ${
+                        valNum > 0
+                          ? 'border-[#012169]/40 bg-blue-50/30'
+                          : 'border-slate-200 bg-slate-50/50'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-black text-slate-900">{tier.title}</div>
+                          <div className="text-[10px] text-slate-500">{tier.subtitle}</div>
+                        </div>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${tier.badgeClass}`}>
+                          {tier.badge}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTurnaroundInputs((prev) => ({
+                              ...prev,
+                              [tier.key]: { ...prev[tier.key], direction: 'increase' },
+                            }))
+                          }
+                          className={`py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer flex items-center justify-center gap-1 ${
+                            state.direction === 'increase'
+                              ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
+                              : 'bg-white border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          <TrendUp weight="bold" className="h-3.5 w-3.5" />
+                          <span>+</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTurnaroundInputs((prev) => ({
+                              ...prev,
+                              [tier.key]: { ...prev[tier.key], direction: 'decrease' },
+                            }))
+                          }
+                          className={`py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer flex items-center justify-center gap-1 ${
+                            state.direction === 'decrease'
+                              ? 'bg-rose-50 border-rose-500 text-rose-800'
+                              : 'bg-white border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          <TrendDown weight="bold" className="h-3.5 w-3.5" />
+                          <span>-</span>
+                        </button>
+                      </div>
+
+                      <div className="relative">
+                        <input
+                          type="number"
+                          min="0"
+                          max={state.direction === 'decrease' ? '95' : '500'}
+                          step="0.5"
+                          value={state.percent}
+                          onChange={(e) =>
+                            setTurnaroundInputs((prev) => ({
+                              ...prev,
+                              [tier.key]: { ...prev[tier.key], percent: e.target.value },
+                            }))
+                          }
+                          placeholder="0"
+                          className="w-full h-9 pl-3 pr-7 rounded-lg border border-slate-200 bg-white text-xs font-black text-slate-900 focus:outline-hidden focus:border-[#012169]"
+                        />
+                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                          %
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1">
+                        {[0, 5, 10, 15, 20].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() =>
+                              setTurnaroundInputs((prev) => ({
+                                ...prev,
+                                [tier.key]: { ...prev[tier.key], percent: String(preset) },
+                              }))
+                            }
+                            className={`text-[10px] px-2 py-0.5 rounded border font-bold cursor-pointer ${
+                              state.percent === String(preset)
+                                ? 'bg-[#012169] text-white border-[#012169]'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {preset === 0 ? '0%' : `${state.direction === 'increase' ? '+' : '-'}${preset}%`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Option Add-ons Toggle + Live Price Preview */}
+          <div className="space-y-3">
+            {isStandardChanging && (
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-blue-50/60 border border-blue-200/80 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={scaleOptionAddons}
+                  onChange={(e) => setScaleOptionAddons(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-[#012169] focus:ring-[#012169] cursor-pointer"
+                />
+                <div className="text-xs">
+                  <span className="font-bold text-slate-900 block">
+                    Also adjust variation add-on charges (+£X / +£X/ea) proportionally
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Scales base prices (&ldquo;Starting from&rdquo;), quantity tier tables, full external variant tables, and booklet/brochure price matrices automatically.
+                  </span>
+                </div>
+              </label>
+            )}
+
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
                 4. Live Price Preview ({bulkPreviewItems.length} Products Affected)
               </label>
               <span className="text-[11px] text-slate-400 font-medium">
-                Rounded to 2 decimals · min £0.50
+                Same Day · 1–2 Days · 3–5 Days
               </span>
             </div>
 
@@ -1202,41 +1546,66 @@ export function ProductManager({
             ) : (
               <div className="max-h-64 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 bg-slate-50/50">
                 {bulkPreviewItems.map(
-                  ({ product, oldPrice, newPrice, priceDiff, oldDiscounted, newDiscounted }) => (
+                  ({
+                    product,
+                    oldPrice,
+                    newPrice,
+                    priceDiff,
+                    oldDiscounted,
+                    newDiscounted,
+                    beforeSpeeds,
+                    afterSpeeds,
+                    hasExternalPricing,
+                    optionAddonChanges,
+                  }) => (
                     <div
                       key={product.id || product.slug}
-                      className="p-3 flex items-center justify-between text-xs bg-white hover:bg-blue-50/30 transition-colors"
+                      className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs bg-white hover:bg-blue-50/30 transition-colors"
                     >
-                      <div className="min-w-0 pr-3">
+                      <div className="min-w-0 pr-2">
                         <div className="font-bold text-slate-900 truncate max-w-sm">
                           {product.title}
                         </div>
-                        <div className="text-[10px] text-slate-400 font-mono">
-                          {product.category}
+                        <div className="text-[10px] text-slate-400 font-mono flex flex-wrap items-center gap-1.5 mt-0.5">
+                          <span>{product.category}</span>
+                          {hasExternalPricing && isStandardChanging && (
+                            <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 font-sans font-bold">
+                              Variant Tables / Matrix Included
+                            </span>
+                          )}
+                          {optionAddonChanges > 0 && (
+                            <span className="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 font-sans font-bold">
+                              {optionAddonChanges} addon{optionAddonChanges === 1 ? '' : 's'} scaled
+                            </span>
+                          )}
                         </div>
                       </div>
-                      <div className="text-right shrink-0">
-                        <div className="flex items-center gap-2 justify-end">
-                          <span className="text-slate-400 line-through font-mono text-[11px]">
-                            {formatCurrency(oldPrice)}
+                      <div className="text-right shrink-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 sm:justify-end text-[11px]">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200/80 text-amber-900 font-mono">
+                            <span className="font-sans text-[10px] font-bold">Same Day:</span>
+                            <span className="line-through text-amber-700/60">
+                              {formatCurrency(beforeSpeeds.sameDay)}
+                            </span>
+                            <span className="font-black">→ {formatCurrency(afterSpeeds.sameDay)}</span>
                           </span>
-                          <span className="font-black text-slate-900 font-mono">
-                            → {formatCurrency(newPrice)}
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 border border-blue-200/80 text-[#012169] font-mono">
+                            <span className="font-sans text-[10px] font-bold">1–2d:</span>
+                            <span className="line-through text-blue-700/60">
+                              {formatCurrency(beforeSpeeds.nextDay)}
+                            </span>
+                            <span className="font-black">→ {formatCurrency(afterSpeeds.nextDay)}</span>
                           </span>
-                          <span
-                            className={`text-[10px] font-black px-1.5 py-0.5 rounded-md ${
-                              priceDiff > 0
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                : priceDiff < 0
-                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {priceDiff > 0 ? `+${formatCurrency(priceDiff)}` : formatCurrency(priceDiff)}
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-900 font-mono">
+                            <span className="font-sans text-[10px] font-bold">3–5d:</span>
+                            <span className="line-through text-slate-400">
+                              {formatCurrency(oldPrice)}
+                            </span>
+                            <span className="font-black">→ {formatCurrency(newPrice)}</span>
                           </span>
                         </div>
-                        {oldDiscounted !== undefined && newDiscounted !== undefined && (
-                          <div className="text-[10px] text-slate-400 mt-0.5">
+                        {priceDiff !== 0 && oldDiscounted !== undefined && newDiscounted !== undefined && (
+                          <div className="text-[10px] text-slate-400">
                             Sale: {formatCurrency(oldDiscounted)} → {formatCurrency(newDiscounted)}
                           </div>
                         )}
@@ -1249,13 +1618,12 @@ export function ProductManager({
           </div>
 
           {/* Modal Action Buttons */}
-          <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
+          <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-3">
             <div className="text-xs text-slate-500 font-medium">
-              Will update base price for{' '}
-              <strong className="text-slate-900">{bulkPreviewItems.length}</strong> product
-              {bulkPreviewItems.length === 1 ? '' : 's'}.
+              Updating <strong className="text-slate-900">{bulkPreviewItems.length}</strong> product
+              {bulkPreviewItems.length === 1 ? '' : 's'} ({bulkSummaryDescriptor}).
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <Button
                 variant="outline"
                 size="sm"
@@ -1267,7 +1635,7 @@ export function ProductManager({
               <Button
                 variant="uk-blue"
                 size="sm"
-                disabled={isApplyingBulk || bulkPreviewItems.length === 0 || parsedPercent <= 0}
+                disabled={isApplyingBulk || bulkPreviewItems.length === 0 || !hasAnyChange}
                 onClick={handleApplyBulkPrices}
               >
                 {isApplyingBulk ? (
@@ -1277,7 +1645,7 @@ export function ProductManager({
                   </span>
                 ) : (
                   <span>
-                    Apply {bulkDirection === 'increase' ? `+${parsedPercent}%` : `-${parsedPercent}%`} ({bulkPreviewItems.length})
+                    Apply ({bulkPreviewItems.length})
                   </span>
                 )}
               </Button>

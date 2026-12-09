@@ -5,13 +5,15 @@
 
 import {
   Product,
+  CategoryConfig,
   QuantityTier,
   CustomField,
   PriceMatrixConfig,
   ProductImportValidationReport,
   ProductImportResult,
 } from './types';
-import { cleanOptionDisplayName } from './pricingEngine';
+import { cleanOptionDisplayName, resolveTurnaroundPercentages } from './pricingEngine';
+import { slugify } from './utils';
 
 /**
  * Validates a list of products before importing.
@@ -336,9 +338,373 @@ function parseCsvProducts(csvText: string): any[] {
   return products;
 }
 
+export interface TurnaroundAdjustmentRule {
+  direction: 'increase' | 'decrease';
+  percent: number;
+}
+
+export interface BulkTurnaroundRules {
+  standard?: TurnaroundAdjustmentRule;
+  nextDay?: TurnaroundAdjustmentRule;
+  sameDay?: TurnaroundAdjustmentRule;
+}
+
+export interface PriceAdjustmentOptions {
+  factor: number; // Standard (3-5 Working Days) multiplier
+  nextDayFactor?: number; // 1-2 Working Days multiplier (defaults to `factor`)
+  sameDayFactor?: number; // Same Day Express multiplier (defaults to `factor`)
+  rounding?: 'nearest' | 'ceil';
+  minPrice?: number;
+  floorPrice?: number;
+  scaleOptionAddons?: boolean;
+  trackMultiplier?: boolean;
+}
+
+export function ruleToFactor(rule?: TurnaroundAdjustmentRule): number {
+  if (!rule || !Number.isFinite(rule.percent) || rule.percent <= 0) return 1.0;
+  const pct =
+    rule.direction === 'decrease'
+      ? Math.min(95, Math.max(0.01, rule.percent))
+      : Math.max(0.01, rule.percent);
+  return rule.direction === 'increase'
+    ? 1 + pct / 100
+    : Math.max(0.01, 1 - pct / 100);
+}
+
+export function resolveBulkAdjustmentFactors(input: {
+  adjustmentMode?: 'overall' | 'turnaround';
+  direction?: 'increase' | 'decrease';
+  percent?: number;
+  turnaroundAdjustments?: BulkTurnaroundRules;
+}): {
+  standardFactor: number;
+  nextDayFactor: number;
+  sameDayFactor: number;
+  hasAnyChange: boolean;
+} {
+  if (input.adjustmentMode === 'turnaround' && input.turnaroundAdjustments) {
+    const standardFactor = ruleToFactor(input.turnaroundAdjustments.standard);
+    const nextDayFactor = ruleToFactor(input.turnaroundAdjustments.nextDay);
+    const sameDayFactor = ruleToFactor(input.turnaroundAdjustments.sameDay);
+    return {
+      standardFactor,
+      nextDayFactor,
+      sameDayFactor,
+      hasAnyChange:
+        Math.abs(standardFactor - 1) > 1e-6 ||
+        Math.abs(nextDayFactor - 1) > 1e-6 ||
+        Math.abs(sameDayFactor - 1) > 1e-6,
+    };
+  }
+
+  const wholeFactor = ruleToFactor({
+    direction: input.direction === 'decrease' ? 'decrease' : 'increase',
+    percent: Number(input.percent || 0),
+  });
+  return {
+    standardFactor: wholeFactor,
+    nextDayFactor: wholeFactor,
+    sameDayFactor: wholeFactor,
+    hasAnyChange: Math.abs(wholeFactor - 1) > 1e-6,
+  };
+}
+
+export function computeTurnaroundSummaryPrices(product: Product): {
+  standard: number;
+  nextDay: number;
+  sameDay: number;
+} {
+  const rawTiers = normalizeQuantityTiers(product.quantityTiers);
+  const standard =
+    parsePositiveNumber(product.price) ?? parsePositiveNumber(rawTiers[0]?.price) ?? 0;
+  const { sameDayPct, nextDayPct } = resolveTurnaroundPercentages(
+    product.sameDayIncreasePercent,
+    product.nextDayIncreasePercent
+  );
+  return {
+    standard: Number(standard.toFixed(2)),
+    nextDay: Number((standard * (1 + nextDayPct / 100)).toFixed(2)),
+    sameDay: Number((standard * (1 + sameDayPct / 100)).toFixed(2)),
+  };
+}
+
+function parsePositiveNumber(raw: unknown): number | undefined {
+  const num =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string'
+      ? parseFloat(raw)
+      : NaN;
+  return !isNaN(num) && Number.isFinite(num) && num > 0 ? num : undefined;
+}
+
+export function normalizeQuantityTiers(raw: unknown): QuantityTier[] {
+  if (Array.isArray(raw)) return raw as QuantityTier[];
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as QuantityTier[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function scaleAmount(
+  val: number,
+  factor: number,
+  rounding: 'nearest' | 'ceil',
+  minLimit: number
+): number {
+  const scaled =
+    rounding === 'ceil'
+      ? Math.ceil(Number((val * factor).toFixed(4)) * 100) / 100
+      : Number((val * factor).toFixed(2));
+  return Math.max(minLimit, scaled);
+}
+
+/**
+ * Scales explicit currency surcharges inside customField option labels
+ * (e.g. "130gsm Gloss +£0.05/ea", "Yes +£3", "Matt Lamination (+£12.00)")
+ * while leaving GSM, dimensions, and percentage modifiers untouched.
+ */
+export function scaleOptionCurrencyAddons(
+  optionText: string,
+  factor: number,
+  rounding: 'nearest' | 'ceil' = 'nearest'
+): string {
+  if (!optionText || factor === 1) return optionText;
+
+  return optionText.replace(
+    /([+-]?\s*[£$]\s*)(\d+(?:\.\d+)?)/g,
+    (_full, prefix: string, numStr: string) => {
+      const parsed = parseFloat(numStr);
+      if (isNaN(parsed) || parsed <= 0) {
+        return `${prefix}${numStr}`;
+      }
+      const next = scaleAmount(parsed, factor, rounding, 0.01);
+      return `${prefix}${next.toFixed(2)}`;
+    }
+  );
+}
+
+function scaleQuantityTiersList(
+  tiers: QuantityTier[],
+  scaleFn: (val: number) => number,
+  fallbackFirstPrice?: number
+): QuantityTier[] {
+  return tiers.map((t, idx) => {
+    const rawPrice = parsePositiveNumber(t.price);
+    if (rawPrice !== undefined) {
+      return { ...t, price: scaleFn(rawPrice) };
+    }
+    if (idx === 0 && fallbackFirstPrice !== undefined && fallbackFirstPrice > 0) {
+      return { ...t, price: fallbackFirstPrice };
+    }
+    return { ...t };
+  });
+}
+
+function scalePriceMatrix(
+  matrix: PriceMatrixConfig,
+  scaleFn: (val: number) => number
+): PriceMatrixConfig {
+  const scaledCells: Record<string, number> = {};
+  for (const [coord, cellPrice] of Object.entries(matrix.cells || {})) {
+    const parsed = parsePositiveNumber(cellPrice);
+    if (parsed !== undefined) {
+      scaledCells[coord] = scaleFn(parsed);
+    } else if (typeof cellPrice === 'number' && Number.isFinite(cellPrice)) {
+      scaledCells[coord] = cellPrice;
+    }
+  }
+  return {
+    ...matrix,
+    cells: scaledCells,
+  };
+}
+
+/**
+ * Adjusts all price layers on a product consistently:
+ * base price ("Starting from"), discountedPrice, quantityTiers, variantQuantityTiers,
+ * priceMatrix cells, and customFields currency option add-ons (+£X / +£X/ea).
+ */
+export function adjustProductPricingData(
+  product: Product,
+  options: PriceAdjustmentOptions
+): Product {
+  const factor =
+    typeof options.factor === 'number' && Number.isFinite(options.factor) && options.factor > 0
+      ? options.factor
+      : 1.0;
+  const nextDayFactor = parsePositiveNumber(options.nextDayFactor) ?? factor;
+  const sameDayFactor = parsePositiveNumber(options.sameDayFactor) ?? factor;
+  const rounding = options.rounding || 'nearest';
+  const minLimit =
+    options.floorPrice !== undefined
+      ? options.floorPrice
+      : options.minPrice !== undefined
+      ? options.minPrice
+      : 0.5;
+
+  const shouldScaleStandard =
+    Math.abs(factor - 1) > 1e-6 ||
+    Boolean(options.trackMultiplier) ||
+    options.floorPrice !== undefined;
+
+  const scalePrice = (val: number): number => scaleAmount(val, factor, rounding, minLimit);
+
+  const rawTiers = normalizeQuantityTiers(product.quantityTiers);
+  const currentBasePrice =
+    parsePositiveNumber(product.price) ?? parsePositiveNumber(rawTiers[0]?.price) ?? 0;
+  const newBasePrice = shouldScaleStandard ? scalePrice(currentBasePrice) : currentBasePrice;
+
+  const adjusted: Product = {
+    ...product,
+    price: newBasePrice,
+    updatedAt: Date.now(),
+  };
+
+  if (options.trackMultiplier) {
+    adjusted.priceMultiplier = factor;
+    adjusted.sourcePrice = product.sourcePrice || product.price;
+  }
+
+  if (shouldScaleStandard) {
+    const currentDiscounted = parsePositiveNumber(product.discountedPrice);
+    if (currentDiscounted !== undefined) {
+      adjusted.discountedPrice = scalePrice(currentDiscounted);
+    }
+
+    if (rawTiers.length > 0) {
+      adjusted.quantityTiers = scaleQuantityTiersList(rawTiers, scalePrice, newBasePrice);
+    }
+
+    if (product.variantQuantityTiers && typeof product.variantQuantityTiers === 'object') {
+      const updatedVariants: Record<string, QuantityTier[]> = {};
+      for (const [key, tiers] of Object.entries(product.variantQuantityTiers)) {
+        if (Array.isArray(tiers)) {
+          updatedVariants[key] = scaleQuantityTiersList(tiers, scalePrice, newBasePrice);
+        }
+      }
+      adjusted.variantQuantityTiers = updatedVariants;
+    }
+
+    if (product.priceMatrix && product.priceMatrix.cells) {
+      adjusted.priceMatrix = scalePriceMatrix(product.priceMatrix, scalePrice);
+    }
+
+    if (options.scaleOptionAddons !== false && Array.isArray(product.customFields)) {
+      adjusted.customFields = product.customFields.map((field) => ({
+        ...field,
+        options: Array.isArray(field.options)
+          ? field.options.map((opt) => scaleOptionCurrencyAddons(opt, factor, rounding))
+          : [],
+        ...(typeof field.defaultValue === 'string' && field.defaultValue
+          ? { defaultValue: scaleOptionCurrencyAddons(field.defaultValue, factor, rounding) }
+          : {}),
+      }));
+    }
+  }
+
+  // Recompute delivery speed surcharges whenever Same Day / 1-2 Working Day ratios change relative to 3-5 Working Days
+  const nextDayModified = Math.abs(nextDayFactor - factor) > 1e-6;
+  const sameDayModified = Math.abs(sameDayFactor - factor) > 1e-6;
+  if (nextDayModified || sameDayModified) {
+    const { sameDayPct: currSameDayPct, nextDayPct: currNextDayPct } =
+      resolveTurnaroundPercentages(product.sameDayIncreasePercent, product.nextDayIncreasePercent);
+
+    const currNextDayMult = Math.max(1.0, 1 + currNextDayPct / 100);
+    const currSameDayMult = Math.max(currNextDayMult, 1 + currSameDayPct / 100);
+
+    let nextNextDayPct = currNextDayPct;
+    if (nextDayModified) {
+      const targetNextDayMult = Math.max(1.0, (currNextDayMult * nextDayFactor) / factor);
+      nextNextDayPct = Number(((targetNextDayMult - 1) * 100).toFixed(4));
+    }
+
+    let nextSameDayPct = currSameDayPct;
+    if (sameDayModified) {
+      const targetSameDayMult = Math.max(1.0, (currSameDayMult * sameDayFactor) / factor);
+      nextSameDayPct = Number(((targetSameDayMult - 1) * 100).toFixed(4));
+    }
+
+    if (nextSameDayPct <= nextNextDayPct) {
+      nextSameDayPct = Number(Math.max(nextNextDayPct + 10.0, 35.4).toFixed(4));
+      adjusted.sameDayIncreasePercent = nextSameDayPct;
+    }
+
+    if (nextDayModified) {
+      adjusted.nextDayIncreasePercent = nextNextDayPct;
+    }
+    if (sameDayModified) {
+      adjusted.sameDayIncreasePercent = nextSameDayPct;
+    }
+  }
+
+  return adjusted;
+}
+
+/**
+ * Shared target-scope matcher for bulk pricing rules across client UI and server routes.
+ */
+export function filterProductsByAdjustmentScope(
+  products: Product[],
+  scope: 'all' | 'category' | 'product',
+  opts?: {
+    categoryName?: string;
+    productId?: string;
+    categories?: CategoryConfig[];
+  }
+): Product[] {
+  if (!Array.isArray(products)) return [];
+  if (scope === 'all') return products;
+
+  if (scope === 'product') {
+    const targetId = (opts?.productId || '').trim();
+    if (!targetId) return [];
+    const match = products.find((p) => p.id === targetId || p.slug === targetId);
+    return match ? [match] : [];
+  }
+
+  const categoryName = (opts?.categoryName || '').trim();
+  if (!categoryName) return [];
+
+  const targetLower = categoryName.toLowerCase();
+  const targetSlug = slugify(targetLower);
+  const targetCat = (opts?.categories || []).find(
+    (c) =>
+      (c.name || '').toLowerCase().trim() === targetLower ||
+      (c.slug || '').toLowerCase().trim() === targetLower ||
+      (c.id || '').toLowerCase().trim() === targetLower ||
+      slugify(c.name || '') === targetSlug
+  );
+
+  return products.filter((p) => {
+    const cat = (p.category || '').toLowerCase().trim();
+    const sub = (p.subcategory || '').toLowerCase().trim();
+
+    if (cat === targetLower || sub === targetLower) return true;
+    if (cat && slugify(cat) === targetSlug) return true;
+
+    if (targetCat) {
+      const catName = (targetCat.name || '').toLowerCase().trim();
+      const catSlug = (targetCat.slug || '').toLowerCase().trim();
+      const catId = (targetCat.id || '').toLowerCase().trim();
+      if (cat === catName || cat === catSlug || cat === catId) return true;
+      if (cat && (slugify(cat) === slugify(catName) || slugify(cat) === slugify(catSlug))) {
+        return true;
+      }
+    }
+
+    return false;
+  });
+}
+
 /**
  * Process 6: Pricing rules support.
- * Multiplies all pricing tables (base price, quantityTiers, variantQuantityTiers, and priceMatrix)
+ * Multiplies all pricing tables (base price, quantityTiers, variantQuantityTiers, priceMatrix, and option add-ons)
  * by a factor (e.g. 1.3 for +30% markup), rounding up to 2 decimal places.
  */
 export function repriceProductData(
@@ -346,72 +712,14 @@ export function repriceProductData(
   multiplier: number,
   floorPrice?: number
 ): Product {
-  const factor = typeof multiplier === 'number' && multiplier > 0 ? multiplier : 1.0;
-
-  // Round up to 2 decimals (e.g. 10.451 -> 10.46)
-  const roundUp = (val: number): number => {
-    const scaled = Math.ceil(Number(val.toFixed(4)) * 100) / 100;
-    return floorPrice !== undefined ? Math.max(floorPrice, scaled) : scaled;
-  };
-
-  const repriced: Product = {
-    ...product,
-    priceMultiplier: factor,
-    sourcePrice: product.sourcePrice || product.price,
-    price: roundUp(product.price * factor),
-    updatedAt: Date.now(),
-  };
-
-  if (product.discountedPrice) {
-    repriced.discountedPrice = roundUp(product.discountedPrice * factor);
-  }
-
-  // Reprice Base Quantity Tiers
-  if (Array.isArray(product.quantityTiers)) {
-    repriced.quantityTiers = product.quantityTiers.map((t, idx) => {
-      if (idx === 0 && t.price !== undefined) {
-        return { ...t, price: roundUp(t.price * factor) };
-      }
-      // If explicit price exists on tier
-      if (t.price !== undefined) {
-        return { ...t, price: roundUp(t.price * factor) };
-      }
-      return { ...t };
-    });
-  }
-
-  // Reprice Variant Quantity Tiers
-  if (product.variantQuantityTiers) {
-    const repricedVariants: Record<string, QuantityTier[]> = {};
-    for (const [key, tiers] of Object.entries(product.variantQuantityTiers)) {
-      if (Array.isArray(tiers)) {
-        repricedVariants[key] = tiers.map((t, idx) => {
-          if (idx === 0 && t.price !== undefined) {
-            return { ...t, price: roundUp(t.price * factor) };
-          }
-          if (t.price !== undefined) {
-            return { ...t, price: roundUp(t.price * factor) };
-          }
-          return { ...t };
-        });
-      }
-    }
-    repriced.variantQuantityTiers = repricedVariants;
-  }
-
-  // Reprice Price Matrix
-  if (product.priceMatrix && product.priceMatrix.cells) {
-    const repricedCells: Record<string, number> = {};
-    for (const [coord, cellPrice] of Object.entries(product.priceMatrix.cells)) {
-      repricedCells[coord] = roundUp(Number(cellPrice) * factor);
-    }
-    repriced.priceMatrix = {
-      ...product.priceMatrix,
-      cells: repricedCells,
-    };
-  }
-
-  return repriced;
+  return adjustProductPricingData(product, {
+    factor: multiplier,
+    rounding: 'ceil',
+    floorPrice,
+    minPrice: 0,
+    scaleOptionAddons: true,
+    trackMultiplier: true,
+  });
 }
 
 /**

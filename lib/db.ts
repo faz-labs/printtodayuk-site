@@ -511,7 +511,8 @@ export async function updateProduct(
   const variantKeysCount = updates.variantQuantityTiers ? Object.keys(updates.variantQuantityTiers).length : 0;
   const isLargePricing = variantKeysCount > 5 || Boolean(updates.priceMatrix) || updates.pricingDataExternal === true;
 
-  // Separate subcollection pricing data if large
+  // Separate subcollection pricing data if large (or already decoupled in subcollection)
+  let wroteExternalPricing = false;
   if (isLargePricing && (hasVariantsInUpdate || hasMatrixInUpdate)) {
     payload.pricingDataExternal = true;
     const pricingPayload: any = {};
@@ -519,6 +520,7 @@ export async function updateProduct(
     if (hasMatrixInUpdate) pricingPayload.priceMatrix = updates.priceMatrix;
 
     await saveProductPricingData(id, pricingPayload);
+    wroteExternalPricing = true;
     delete payload.variantQuantityTiers;
     delete payload.priceMatrix;
   }
@@ -529,8 +531,11 @@ export async function updateProduct(
       if (isDiscountCleared) {
         cleanData.discountedPrice = deleteField();
       }
-      if (isVariantTiersCleared) {
+      if (isVariantTiersCleared || wroteExternalPricing) {
         cleanData.variantQuantityTiers = deleteField();
+      }
+      if (wroteExternalPricing) {
+        cleanData.priceMatrix = deleteField();
       }
 
       // Resilient ID lookup: Check direct ID, then fallback to slug
@@ -538,6 +543,14 @@ export async function updateProduct(
       const docSnap = await getDoc(docRef);
 
       if (docSnap.exists()) {
+        if (!wroteExternalPricing && docSnap.data()?.pricingDataExternal && (hasVariantsInUpdate || hasMatrixInUpdate)) {
+          await saveProductPricingData(docSnap.id, {
+            ...(hasVariantsInUpdate ? { variantQuantityTiers: updates.variantQuantityTiers } : {}),
+            ...(hasMatrixInUpdate ? { priceMatrix: updates.priceMatrix } : {}),
+          });
+          cleanData.variantQuantityTiers = deleteField();
+          cleanData.priceMatrix = deleteField();
+        }
         await updateDoc(docRef, cleanData);
       } else {
         // Fallback 1: Query by slug
@@ -545,13 +558,16 @@ export async function updateProduct(
         const snapSlug = await getDocs(qSlug);
         if (!snapSlug.empty) {
           const matchedId = snapSlug.docs[0].id;
-          await updateDoc(doc(db, 'products', matchedId), cleanData);
-          if (isLargePricing) {
+          if ((isLargePricing || snapSlug.docs[0].data()?.pricingDataExternal) && (hasVariantsInUpdate || hasMatrixInUpdate)) {
             await saveProductPricingData(matchedId, {
-              variantQuantityTiers: updates.variantQuantityTiers,
-              priceMatrix: updates.priceMatrix,
+              ...(hasVariantsInUpdate ? { variantQuantityTiers: updates.variantQuantityTiers } : {}),
+              ...(hasMatrixInUpdate ? { priceMatrix: updates.priceMatrix } : {}),
             });
+            cleanData.pricingDataExternal = true;
+            cleanData.variantQuantityTiers = deleteField();
+            cleanData.priceMatrix = deleteField();
           }
+          await updateDoc(doc(db, 'products', matchedId), cleanData);
         } else {
           // Fallback 2: Search across all products
           const allSnap = await getDocs(collection(db, 'products'));
@@ -560,6 +576,15 @@ export async function updateProduct(
             return d.id === id || data.slug === id || data.id === id;
           });
           if (found) {
+            if ((isLargePricing || found.data()?.pricingDataExternal) && (hasVariantsInUpdate || hasMatrixInUpdate)) {
+              await saveProductPricingData(found.id, {
+                ...(hasVariantsInUpdate ? { variantQuantityTiers: updates.variantQuantityTiers } : {}),
+                ...(hasMatrixInUpdate ? { priceMatrix: updates.priceMatrix } : {}),
+              });
+              cleanData.pricingDataExternal = true;
+              cleanData.variantQuantityTiers = deleteField();
+              cleanData.priceMatrix = deleteField();
+            }
             await updateDoc(doc(db, 'products', found.id), cleanData);
           } else {
             throw new Error(`Product document not found for update in Firestore: ${id}`);

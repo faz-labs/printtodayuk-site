@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import { verifyAdminAuth, checkRateLimit, logAdminAudit } from '@/lib/adminAuth';
 import { getProductById, updateProduct } from '@/lib/db.server';
 
@@ -43,6 +44,13 @@ export async function PUT(request: NextRequest, { params }: RouteProps) {
     const updates = await request.json();
 
     const updated = await updateProduct(existing.id || existing.slug, updates);
+
+    try {
+      revalidatePath('/', 'layout');
+      revalidatePath('/all-products');
+      revalidatePath('/category/[category]', 'page');
+      revalidatePath(`/product/${decodedSlug}`);
+    } catch {}
 
     await logAdminAudit({
       action: 'single_product_update',
