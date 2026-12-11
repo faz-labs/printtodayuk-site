@@ -630,8 +630,8 @@ export function adjustProductPricingData(
       nextSameDayPct = Number(((targetSameDayMult - 1) * 100).toFixed(4));
     }
 
-    if (nextSameDayPct <= nextNextDayPct) {
-      nextSameDayPct = Number(Math.max(nextNextDayPct + 10.0, 35.4).toFixed(4));
+    if (nextSameDayPct < nextNextDayPct) {
+      nextSameDayPct = Number(nextNextDayPct.toFixed(4));
       adjusted.sameDayIncreasePercent = nextSameDayPct;
     }
 

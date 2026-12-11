@@ -162,6 +162,13 @@ export async function verifyAdminCredentials(
             'Unauthorized: Token verification failed against server Firebase project (ensure FIREBASE_ADMIN_PROJECT_ID matches NEXT_PUBLIC_FIREBASE_PROJECT_ID).',
         };
       }
+      if (code && /^(auth|app)\//.test(code)) {
+        return {
+          authenticated: false,
+          identity: 'anonymous',
+          error: `Unauthorized (token check: ${code})`,
+        };
+      }
       // Invalid or expired Firebase ID token -> return generic 401
     }
   }

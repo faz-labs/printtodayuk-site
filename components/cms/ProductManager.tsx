@@ -118,6 +118,22 @@ export function ProductManager({
   });
   const [scaleOptionAddons, setScaleOptionAddons] = useState<boolean>(true);
   const [isApplyingBulk, setIsApplyingBulk] = useState(false);
+  const [bulkModalError, setBulkModalError] = useState<string | null>(null);
+  const [bulkProgress, setBulkProgress] = useState<{ completed: number; total: number } | null>(null);
+
+  React.useEffect(() => {
+    setBulkModalError(null);
+  }, [
+    isBulkPriceModalOpen,
+    bulkScope,
+    bulkCategory,
+    bulkProductId,
+    adjustmentMode,
+    bulkDirection,
+    bulkPercent,
+    turnaroundInputs,
+    scaleOptionAddons,
+  ]);
 
   const fetchWithFreshAuth = async (url: string, init: RequestInit): Promise<Response> => {
     let headers = await getAdminAuthHeaders(false);
@@ -268,6 +284,11 @@ export function ProductManager({
           }, 0)
         : 0;
 
+      const sameDayFloored =
+        sameDayFactor < 1 && beforeSpeeds.sameDay * sameDayFactor + 0.05 < afterSpeeds.sameDay;
+      const nextDayFloored =
+        nextDayFactor < 1 && beforeSpeeds.nextDay * nextDayFactor + 0.05 < afterSpeeds.nextDay;
+
       return {
         product: p,
         oldPrice,
@@ -277,6 +298,8 @@ export function ProductManager({
         newDiscounted: oldDiscounted !== undefined ? adjusted.discountedPrice : undefined,
         beforeSpeeds,
         afterSpeeds,
+        sameDayFloored,
+        nextDayFloored,
         hasExternalPricing: Boolean(p.pricingDataExternal),
         optionAddonChanges,
       };
@@ -284,12 +307,17 @@ export function ProductManager({
   }, [targetBulkProducts, standardFactor, nextDayFactor, sameDayFactor, scaleOptionAddons, isStandardChanging]);
 
   const handleApplyBulkPrices = async () => {
+    setBulkModalError(null);
     if (!hasAnyChange) {
-      showNotification('error', 'Please enter a percentage greater than 0.');
+      const msg = 'Please enter a percentage greater than 0.';
+      setBulkModalError(msg);
+      showNotification('error', msg);
       return;
     }
     if (bulkPreviewItems.length === 0) {
-      showNotification('error', 'No products found in the selected scope.');
+      const msg = 'No products found in the selected scope.';
+      setBulkModalError(msg);
+      showNotification('error', msg);
       return;
     }
 
@@ -303,11 +331,16 @@ export function ProductManager({
     if (!window.confirm(confirmPrompt)) return;
 
     setIsApplyingBulk(true);
+    const totalTargets = bulkPreviewItems.length;
+    setBulkProgress({ completed: 0, total: totalTargets });
+
     let successCount = 0;
     let failedCount = 0;
     let variantTablesUpdated = 0;
     let matrixCellsUpdated = 0;
     let optionAddonsUpdated = 0;
+    const allUpdatedSummaries: Product[] = [];
+    let useClientFallback = false;
 
     const clearLocalPricingCache = () => {
       if (typeof window === 'undefined') return;
@@ -321,28 +354,68 @@ export function ProductManager({
     };
 
     try {
-      const requestPayload = JSON.stringify({
-        scope: bulkScope,
-        adjustmentMode,
-        ...(adjustmentMode === 'turnaround'
-          ? { turnaroundAdjustments: parsedTurnaroundRules }
-          : { direction: bulkDirection, percent: effectivePct }),
-        categoryName: bulkCategory,
-        productId: bulkProductId,
-        categories,
-        scaleOptionAddons,
-      });
+      const CHUNK_SIZE = 15;
+      for (let idx = 0; idx < totalTargets; idx += CHUNK_SIZE) {
+        const chunkItems = bulkPreviewItems.slice(idx, idx + CHUNK_SIZE);
+        const chunkIds = chunkItems
+          .map((item) => item.product.id || item.product.slug)
+          .filter((id): id is string => Boolean(id));
+        const isLastChunk = idx + CHUNK_SIZE >= totalTargets;
 
-      const apiRes = await fetchWithFreshAuth('/api/admin/products/bulk-price', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: requestPayload,
-      });
+        if (!useClientFallback) {
+          const requestPayload = JSON.stringify({
+            scope: bulkScope,
+            adjustmentMode,
+            ...(adjustmentMode === 'turnaround'
+              ? { turnaroundAdjustments: parsedTurnaroundRules }
+              : { direction: bulkDirection, percent: effectivePct }),
+            categoryName: bulkCategory,
+            productId: bulkProductId,
+            productIds: chunkIds,
+            skipRevalidate: !isLastChunk,
+            priorUpdatedCount: successCount,
+            categories,
+            scaleOptionAddons,
+          });
 
-      if (apiRes.status === 503) {
-        const batchSize = 4;
-        for (let i = 0; i < bulkPreviewItems.length; i += batchSize) {
-          const batch = bulkPreviewItems.slice(i, i + batchSize);
+          const apiRes = await fetchWithFreshAuth('/api/admin/products/bulk-price', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: requestPayload,
+          });
+
+          if (apiRes.status === 503) {
+            useClientFallback = true;
+          } else {
+            const apiData = await apiRes.json().catch(() => ({}));
+            if (!apiRes.ok) {
+              throw new Error(apiData?.error || `Bulk price adjustment failed (HTTP ${apiRes.status}).`);
+            }
+
+            successCount += Number(apiData.updatedCount || 0);
+            failedCount += Number(apiData.failedCount || 0);
+            const resultItems = Array.isArray(apiData.items) ? apiData.items : [];
+            for (const r of resultItems) {
+              variantTablesUpdated += Number(r.variantTablesUpdated || 0);
+              matrixCellsUpdated += Number(r.matrixCellsUpdated || 0);
+              optionAddonsUpdated += Number(r.optionAddonsUpdated || 0);
+            }
+            if (Array.isArray(apiData.updatedSummaries)) {
+              allUpdatedSummaries.push(...(apiData.updatedSummaries as Product[]));
+            }
+
+            setBulkProgress({
+              completed: Math.min(totalTargets, idx + chunkItems.length),
+              total: totalTargets,
+            });
+            continue;
+          }
+        }
+
+        // Local dev fallback when Admin SDK credentials return 503
+        const batchSize = 5;
+        for (let i = 0; i < chunkItems.length; i += batchSize) {
+          const batch = chunkItems.slice(i, i + batchSize);
           await Promise.all(
             batch.map(async (item) => {
               const targetId = item.product.id || item.product.slug;
@@ -399,34 +472,25 @@ export function ProductManager({
             })
           );
         }
-      } else {
-        const apiData = await apiRes.json().catch(() => ({}));
-        if (!apiRes.ok) {
-          throw new Error(apiData?.error || `Bulk price adjustment failed (HTTP ${apiRes.status}).`);
-        }
 
-        successCount = Number(apiData.updatedCount || 0);
-        failedCount = Number(apiData.failedCount || 0);
-        const resultItems = Array.isArray(apiData.items) ? apiData.items : [];
-        for (const r of resultItems) {
-          variantTablesUpdated += Number(r.variantTablesUpdated || 0);
-          matrixCellsUpdated += Number(r.matrixCellsUpdated || 0);
-          optionAddonsUpdated += Number(r.optionAddonsUpdated || 0);
-        }
+        setBulkProgress({
+          completed: Math.min(totalTargets, idx + chunkItems.length),
+          total: totalTargets,
+        });
+      }
 
-        if (Array.isArray(apiData.updatedSummaries) && apiData.updatedSummaries.length > 0) {
-          const existingLocal = getLocalProducts();
-          const summaryMap = new Map<string, Product>();
-          for (const s of apiData.updatedSummaries as Product[]) {
-            if (s.id) summaryMap.set(s.id, s);
-            if (s.slug) summaryMap.set(s.slug, s);
-          }
-          const mergedLocal = (existingLocal.length > 0 ? existingLocal : products).map((p) => {
-            const updated = (p.id && summaryMap.get(p.id)) || (p.slug && summaryMap.get(p.slug));
-            return updated ? { ...p, ...updated } : p;
-          });
-          saveLocalProducts(mergedLocal);
+      if (allUpdatedSummaries.length > 0) {
+        const existingLocal = getLocalProducts();
+        const summaryMap = new Map<string, Product>();
+        for (const s of allUpdatedSummaries) {
+          if (s.id) summaryMap.set(s.id, s);
+          if (s.slug) summaryMap.set(s.slug, s);
         }
+        const mergedLocal = (existingLocal.length > 0 ? existingLocal : products).map((p) => {
+          const updated = (p.id && summaryMap.get(p.id)) || (p.slug && summaryMap.get(p.slug));
+          return updated ? { ...p, ...updated } : p;
+        });
+        saveLocalProducts(mergedLocal);
       }
 
       clearLocalPricingCache();
@@ -439,7 +503,7 @@ export function ProductManager({
         }
       }
 
-      if (failedCount === 0) {
+      if (failedCount === 0 && successCount > 0) {
         const detailParts: string[] = [];
         if (variantTablesUpdated > 0) detailParts.push(`${variantTablesUpdated} variant tables`);
         if (matrixCellsUpdated > 0) detailParts.push(`${matrixCellsUpdated} matrix cells`);
@@ -453,17 +517,36 @@ export function ProductManager({
           'success',
           `Applied ${bulkSummaryDescriptor} across ${successCount} product(s)${detailSuffix}.`
         );
+        setBulkModalError(null);
         setIsBulkPriceModalOpen(false);
+      } else if (failedCount === 0 && successCount === 0) {
+        const msg = 'No products were updated on the server. Please verify the selected scope and refresh.';
+        setBulkModalError(msg);
+        showNotification('error', msg);
       } else {
-        showNotification(
-          'error',
-          `Updated ${successCount} products, but ${failedCount} products failed.`
-        );
+        const msg = `Updated ${successCount} products, but ${failedCount} products failed.`;
+        setBulkModalError(msg);
+        showNotification('error', msg);
       }
     } catch (err: any) {
-      showNotification('error', err.message || 'Bulk adjustment failed.');
+      if (successCount > 0) {
+        clearLocalPricingCache();
+        invalidateProductsCache();
+        if (onRefreshData) {
+          try {
+            await onRefreshData();
+          } catch {}
+        }
+      }
+      const errMsg =
+        successCount > 0
+          ? `Updated ${successCount} of ${totalTargets} product(s), then stopped: ${err?.message || 'Bulk adjustment failed.'}`
+          : err?.message || 'Bulk adjustment failed.';
+      setBulkModalError(errMsg);
+      showNotification('error', errMsg);
     } finally {
       setIsApplyingBulk(false);
+      setBulkProgress(null);
     }
   };
 
@@ -810,7 +893,11 @@ export function ProductManager({
           <Button
             variant="outline"
             size="md"
-            onClick={() => setIsBulkPriceModalOpen(true)}
+            onClick={() => {
+              setBulkModalError(null);
+              setBulkProgress(null);
+              setIsBulkPriceModalOpen(true);
+            }}
             className="flex items-center gap-1.5 border-slate-300 text-slate-700 hover:text-[#012169] hover:border-[#012169] hover:bg-blue-50/50"
           >
             <Percent weight="bold" className="h-4 w-4 text-[#012169]" />
@@ -1295,9 +1382,9 @@ export function ProductManager({
                     : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
                 }`}
               >
-                <div className="text-xs font-bold">By Turnaround Speed (Same Day / 1–2 Day / 3–5 Day)</div>
+                <div className="text-xs font-bold">By Turnaround Speed (Same Day / 1–3 Day / 3–5 Day)</div>
                 <div className="text-[10px] text-slate-500 mt-0.5">
-                  Adjust Same Day Express, 1–2 Working Days &amp; 3–5 Working Days separately
+                  Adjust Same Day Express, 1–2 / 1–3 Working Days &amp; 3–5 Working Days separately
                 </div>
               </button>
             </div>
@@ -1397,8 +1484,8 @@ export function ProductManager({
                     },
                     {
                       key: 'nextDay' as const,
-                      title: '1–2 Working Days',
-                      subtitle: '1 Working Day (Due +2 Days)',
+                      title: '1–2 / 1–3 Working Days',
+                      subtitle: 'Mid Tier (Due +2 Days)',
                       badge: 'Column 2',
                       badgeClass: 'bg-blue-100 text-[#012169]',
                     },
@@ -1448,7 +1535,7 @@ export function ProductManager({
                           }`}
                         >
                           <TrendUp weight="bold" className="h-3.5 w-3.5" />
-                          <span>+</span>
+                          <span>Increase (+)</span>
                         </button>
                         <button
                           type="button"
@@ -1465,7 +1552,7 @@ export function ProductManager({
                           }`}
                         >
                           <TrendDown weight="bold" className="h-3.5 w-3.5" />
-                          <span>-</span>
+                          <span>Discount (-)</span>
                         </button>
                       </div>
 
@@ -1491,7 +1578,7 @@ export function ProductManager({
                       </div>
 
                       <div className="flex flex-wrap gap-1">
-                        {[0, 5, 10, 15, 20].map((preset) => (
+                        {[0, 5, 10, 15, 20, 25].map((preset) => (
                           <button
                             key={preset}
                             type="button"
@@ -1515,6 +1602,9 @@ export function ProductManager({
                   );
                 })}
               </div>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                <strong>Discount tip:</strong> Choose <strong>Discount (-)</strong> on any tier above (or adjust all three together to scale every turnaround column). Express tiers automatically floor at slower tiers so Same Day never prices below 1–2 / 1–3 Working Days.
+              </p>
             </div>
           )}
 
@@ -1564,6 +1654,8 @@ export function ProductManager({
                     newDiscounted,
                     beforeSpeeds,
                     afterSpeeds,
+                    sameDayFloored,
+                    nextDayFloored,
                     hasExternalPricing,
                     optionAddonChanges,
                   }) => (
@@ -1585,6 +1677,11 @@ export function ProductManager({
                           {optionAddonChanges > 0 && (
                             <span className="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 font-sans font-bold">
                               {optionAddonChanges} addon{optionAddonChanges === 1 ? '' : 's'} scaled
+                            </span>
+                          )}
+                          {(sameDayFloored || nextDayFloored) && (
+                            <span className="px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 font-sans font-bold">
+                              {sameDayFloored ? 'Same Day floored at 1–2d' : '1–2d floored at 3–5d'}
                             </span>
                           )}
                         </div>
@@ -1626,6 +1723,64 @@ export function ProductManager({
             )}
           </div>
 
+          {/* Progress & Inline Error Banner inside Modal */}
+          {isApplyingBulk && bulkProgress && (
+            <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-[#012169]">
+                <span className="flex items-center gap-2">
+                  <ArrowClockwise className="h-3.5 w-3.5 animate-spin" />
+                  <span>
+                    Updating {bulkProgress.completed} / {bulkProgress.total} products...
+                  </span>
+                </span>
+                <span>
+                  {bulkProgress.total > 0
+                    ? `${Math.round((bulkProgress.completed / bulkProgress.total) * 100)}%`
+                    : '0%'}
+                </span>
+              </div>
+              <div className="w-full h-2 bg-blue-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#012169] transition-all duration-200"
+                  style={{
+                    width: `${
+                      bulkProgress.total > 0
+                        ? Math.min(100, Math.round((bulkProgress.completed / bulkProgress.total) * 100))
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {bulkModalError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-900 text-xs font-bold flex items-start justify-between gap-3"
+            >
+              <div className="flex items-start gap-2">
+                <WarningCircle weight="fill" className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                <div>
+                  <div>{bulkModalError}</div>
+                  {bulkModalError.toLowerCase().includes('unauthorized') && (
+                    <div className="text-[11px] font-medium text-rose-700 mt-1">
+                      Verify your admin login at /cms/login and confirm FIREBASE_ADMIN_* env vars on Vercel match NEXT_PUBLIC_FIREBASE_PROJECT_ID.
+                    </div>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkModalError(null)}
+                className="text-rose-500 hover:text-rose-800 font-bold shrink-0 cursor-pointer"
+                aria-label="Dismiss error"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
           {/* Modal Action Buttons */}
           <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-3">
             <div className="text-xs text-slate-500 font-medium">
@@ -1637,7 +1792,10 @@ export function ProductManager({
                 variant="outline"
                 size="sm"
                 disabled={isApplyingBulk}
-                onClick={() => setIsBulkPriceModalOpen(false)}
+                onClick={() => {
+                  setBulkModalError(null);
+                  setIsBulkPriceModalOpen(false);
+                }}
               >
                 Cancel
               </Button>
@@ -1650,7 +1808,9 @@ export function ProductManager({
                 {isApplyingBulk ? (
                   <span className="flex items-center gap-2">
                     <ArrowClockwise className="h-3.5 w-3.5 animate-spin" />
-                    Updating...
+                    {bulkProgress
+                      ? `Updating ${bulkProgress.completed}/${bulkProgress.total}...`
+                      : 'Updating...'}
                   </span>
                 ) : (
                   <span>

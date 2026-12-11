@@ -6,6 +6,7 @@ import { bulkAdjustProductPricesServer } from '@/lib/db.server';
 import { CategoryConfig } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 function safeRevalidateStorefront(slugs: string[]) {
   try {
@@ -166,6 +167,16 @@ export async function POST(request: NextRequest) {
 
     const categoryName = typeof body.categoryName === 'string' ? body.categoryName.trim() : undefined;
     const productId = typeof body.productId === 'string' ? body.productId.trim() : undefined;
+    const productIds = Array.isArray(body.productIds)
+      ? body.productIds
+          .filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id: string) => id.trim())
+      : undefined;
+    const skipRevalidate = Boolean(body.skipRevalidate);
+    const priorUpdatedCount =
+      typeof body.priorUpdatedCount === 'number' && Number.isFinite(body.priorUpdatedCount)
+        ? body.priorUpdatedCount
+        : 0;
     const categories = Array.isArray(body.categories) ? (body.categories as CategoryConfig[]) : undefined;
     const scaleOptionAddons = body.scaleOptionAddons !== false;
     const dryRun = Boolean(body.dryRun);
@@ -178,22 +189,26 @@ export async function POST(request: NextRequest) {
       turnaroundAdjustments,
       categoryName,
       productId,
+      productIds,
       categories,
       scaleOptionAddons,
       dryRun,
     });
 
-    if (!dryRun && result.updatedCount > 0) {
+    if (!dryRun && !skipRevalidate && result.updatedCount > 0) {
       safeRevalidateStorefront(result.items.map((i) => i.slug).filter(Boolean));
     }
 
-    await logAdminAudit({
-      action: dryRun ? 'bulk_price_adjustment_dry_run' : 'bulk_price_adjustment',
-      identity: auth.identity,
-      productCount: result.updatedCount,
-      dryRun,
-      summary: `${dryRun ? '[Dry Run] ' : ''}${auditDescriptor} across scope "${scope}" (${result.updatedCount} updated, ${result.failedCount} failed).`,
-    });
+    if (!skipRevalidate || result.failedCount > 0) {
+      const totalLogged = priorUpdatedCount + result.updatedCount;
+      await logAdminAudit({
+        action: dryRun ? 'bulk_price_adjustment_dry_run' : 'bulk_price_adjustment',
+        identity: auth.identity,
+        productCount: totalLogged,
+        dryRun,
+        summary: `${dryRun ? '[Dry Run] ' : ''}${auditDescriptor} across scope "${scope}" (${totalLogged} updated, ${result.failedCount} failed).`,
+      });
+    }
 
     return NextResponse.json({
       success: result.failedCount === 0,

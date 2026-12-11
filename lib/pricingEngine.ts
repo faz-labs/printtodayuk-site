@@ -822,14 +822,17 @@ export function resolveTurnaroundPercentages(
       ? sameDayIncreasePercent
       : 35.4;
 
-  const nextDayPct =
+  let nextDayPct =
     typeof nextDayIncreasePercent === 'number' && !isNaN(nextDayIncreasePercent)
       ? nextDayIncreasePercent
       : 7.4;
 
-  // Defensive sanity: Same Day Express must always command at least a premium above 1 Working Day
-  if (sameDayPct <= nextDayPct) {
-    sameDayPct = Math.max(sameDayPct, nextDayPct + 10.0, 35.4);
+  // Ensure surcharges stay non-negative while allowing bulk discounts to flatten tiers cleanly without snapping back to 35.4%
+  if (nextDayPct < 0) {
+    nextDayPct = 0;
+  }
+  if (sameDayPct < nextDayPct) {
+    sameDayPct = nextDayPct;
   }
 
   return { sameDayPct, nextDayPct };

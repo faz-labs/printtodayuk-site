@@ -445,4 +445,155 @@ describe('Bulk Product Price Increase/Decrease & Variation Synchronization', () 
     assert.equal(allThreeMatrix[0].nextDay.price, 121.0);
     assert.equal(allThreeMatrix[0].sameDay.price, 155.71);
   });
+
+  test('6. Bulk discounts (Decrease -) work across Same Day, 1-2/1-3 Working Days, 3-5 Working Days, and overall Mode A', () => {
+    const baseProd: Product = {
+      id: 'prod-discount-1',
+      title: 'Standard Flyers',
+      slug: 'standard-flyers',
+      description: 'Turnaround bulk discount test',
+      imageUrl: 'https://example.com/flyers.jpg',
+      price: 100.0,
+      category: 'Flyers & Leaflets',
+      isSameDayAvailable: true,
+      minQuantity: 100,
+      sameDayIncreasePercent: 35.4,
+      nextDayIncreasePercent: 10,
+      quantityTiers: [
+        { quantity: 100, price: 100.0 },
+        { quantity: 250, price: 200.0 },
+      ],
+      variantQuantityTiers: {
+        'A5 - 170gsm Silk': [
+          { quantity: 100, price: 100.0 },
+          { quantity: 250, price: 200.0 },
+        ],
+      },
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+
+    // 1) Discount ONLY Same Day by -15% (135.40 -> 115.09, surcharge 35.4% -> 15.09%)
+    const fSame15 = resolveBulkAdjustmentFactors({
+      adjustmentMode: 'turnaround',
+      turnaroundAdjustments: { sameDay: { direction: 'decrease', percent: 15 } },
+    });
+    const same15 = adjustProductPricingData(baseProd, {
+      factor: fSame15.standardFactor,
+      nextDayFactor: fSame15.nextDayFactor,
+      sameDayFactor: fSame15.sameDayFactor,
+    });
+    assert.equal(same15.price, 100.0);
+    assert.equal(same15.nextDayIncreasePercent, 10);
+    assert.equal(same15.sameDayIncreasePercent, 15.09);
+    const same15Matrix = generateDynamicPriceMatrix(
+      same15.price,
+      {},
+      1,
+      [100],
+      100,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      same15.sameDayIncreasePercent,
+      same15.nextDayIncreasePercent,
+      same15.quantityTiers
+    );
+    assert.equal(same15Matrix[0].standard.price, 100.0);
+    assert.equal(same15Matrix[0].nextDay.price, 110.0);
+    assert.equal(same15Matrix[0].sameDay.price, 115.09);
+
+    // 2) Discount ONLY Same Day by -20% (floors cleanly at 1-2 Working Days 10%, never snaps back to 35.4%)
+    const fSame20 = resolveBulkAdjustmentFactors({
+      adjustmentMode: 'turnaround',
+      turnaroundAdjustments: { sameDay: { direction: 'decrease', percent: 20 } },
+    });
+    const same20 = adjustProductPricingData(baseProd, {
+      factor: fSame20.standardFactor,
+      nextDayFactor: fSame20.nextDayFactor,
+      sameDayFactor: fSame20.sameDayFactor,
+    });
+    assert.equal(same20.sameDayIncreasePercent, 10);
+    const same20Summary = computeTurnaroundSummaryPrices(same20);
+    assert.equal(same20Summary.standard, 100.0);
+    assert.equal(same20Summary.nextDay, 110.0);
+    assert.equal(same20Summary.sameDay, 110.0);
+
+    // 3) Discount ONLY 1-2/1-3 Working Days by -5% (110.00 -> 104.50) and by -15% (floors at 100.00)
+    const fNext5 = resolveBulkAdjustmentFactors({
+      adjustmentMode: 'turnaround',
+      turnaroundAdjustments: { nextDay: { direction: 'decrease', percent: 5 } },
+    });
+    const next5 = adjustProductPricingData(baseProd, {
+      factor: fNext5.standardFactor,
+      nextDayFactor: fNext5.nextDayFactor,
+      sameDayFactor: fNext5.sameDayFactor,
+    });
+    assert.equal(next5.nextDayIncreasePercent, 4.5);
+    const next5Summary = computeTurnaroundSummaryPrices(next5);
+    assert.equal(next5Summary.standard, 100.0);
+    assert.equal(next5Summary.nextDay, 104.5);
+    assert.equal(next5Summary.sameDay, 135.4);
+
+    const fNext15 = resolveBulkAdjustmentFactors({
+      adjustmentMode: 'turnaround',
+      turnaroundAdjustments: { nextDay: { direction: 'decrease', percent: 15 } },
+    });
+    const next15 = adjustProductPricingData(baseProd, {
+      factor: fNext15.standardFactor,
+      nextDayFactor: fNext15.nextDayFactor,
+      sameDayFactor: fNext15.sameDayFactor,
+    });
+    assert.equal(next15.nextDayIncreasePercent, 0);
+    assert.equal(computeTurnaroundSummaryPrices(next15).nextDay, 100.0);
+
+    // 4) Discount ONLY 3-5 Working Days by -20% (scales base & variant tables cleanly, keeps express flat)
+    const fStd20 = resolveBulkAdjustmentFactors({
+      adjustmentMode: 'turnaround',
+      turnaroundAdjustments: { standard: { direction: 'decrease', percent: 20 } },
+    });
+    const std20 = adjustProductPricingData(baseProd, {
+      factor: fStd20.standardFactor,
+      nextDayFactor: fStd20.nextDayFactor,
+      sameDayFactor: fStd20.sameDayFactor,
+    });
+    assert.equal(std20.price, 80.0);
+    assert.equal(std20.variantQuantityTiers?.['A5 - 170gsm Silk']?.[0]?.price, 80.0);
+    assert.equal(std20.variantQuantityTiers?.['A5 - 170gsm Silk']?.[1]?.price, 160.0);
+    const std20Summary = computeTurnaroundSummaryPrices(std20);
+    assert.equal(std20Summary.standard, 80.0);
+    assert.equal(std20Summary.nextDay, 110.0);
+    assert.equal(std20Summary.sameDay, 135.4);
+
+    // 5) Mode A overall -20% decreases ALL 3 turnaround speeds cleanly without clamping
+    const fOverall20 = resolveBulkAdjustmentFactors({
+      adjustmentMode: 'overall',
+      direction: 'decrease',
+      percent: 20,
+    });
+    const overall20 = adjustProductPricingData(baseProd, {
+      factor: fOverall20.standardFactor,
+      nextDayFactor: fOverall20.nextDayFactor,
+      sameDayFactor: fOverall20.sameDayFactor,
+    });
+    assert.equal(overall20.price, 80.0);
+    const overall20Matrix = generateDynamicPriceMatrix(
+      overall20.price,
+      {},
+      1,
+      [100],
+      100,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      overall20.sameDayIncreasePercent,
+      overall20.nextDayIncreasePercent,
+      overall20.quantityTiers
+    );
+    assert.equal(overall20Matrix[0].standard.price, 80.0);
+    assert.equal(overall20Matrix[0].nextDay.price, 88.0);
+    assert.equal(overall20Matrix[0].sameDay.price, 108.32);
+  });
 });

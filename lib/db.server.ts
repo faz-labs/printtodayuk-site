@@ -337,6 +337,7 @@ export interface BulkPriceAdjustmentServerParams {
   turnaroundAdjustments?: BulkTurnaroundRules;
   categoryName?: string;
   productId?: string;
+  productIds?: string[];
   categories?: CategoryConfig[];
   scaleOptionAddons?: boolean;
   dryRun?: boolean;
@@ -373,24 +374,45 @@ export async function bulkAdjustProductPricesServer(
 }> {
   const db = await getAdminDb();
   const FieldValue = await getAdminFieldValue();
-  const snap = await db.collection('products').get();
 
-  const rawProducts: Array<{
-    docId: string;
-    rawDoc: Record<string, any>;
-    product: Product;
-  }> = snap.docs.map((d) => {
-    const rawDoc = d.data() as Record<string, any>;
+  const requestedIds = Array.isArray(params.productIds)
+    ? Array.from(new Set(params.productIds.map((id) => String(id).trim()).filter(Boolean)))
+    : [];
+
+  const mapDocSnap = (docId: string, rawDoc: Record<string, any>) => {
     const product: Product = {
-      id: d.id,
+      id: docId,
       ...(rawDoc as any),
       title: rawDoc.title || '',
       category: rawDoc.category || '',
       subcategory: rawDoc.subcategory || '',
       price: typeof rawDoc.price === 'number' ? rawDoc.price : Number(rawDoc.price) || 0,
     };
-    return { docId: d.id, rawDoc, product };
-  });
+    return { docId, rawDoc, product };
+  };
+
+  let rawProducts: Array<{
+    docId: string;
+    rawDoc: Record<string, any>;
+    product: Product;
+  }>;
+
+  if (requestedIds.length > 0 && requestedIds.length <= 50 && typeof (db as any).getAll === 'function') {
+    const refs = requestedIds.map((pid) => db.collection('products').doc(pid));
+    const directSnaps = await (db as any).getAll(...refs);
+    const existingSnaps = directSnaps.filter((s: any) => s?.exists);
+    if (existingSnaps.length === requestedIds.length) {
+      rawProducts = existingSnaps.map((d: any) =>
+        mapDocSnap(d.id, (d.data() || {}) as Record<string, any>)
+      );
+    } else {
+      const fullSnap = await db.collection('products').get();
+      rawProducts = fullSnap.docs.map((d) => mapDocSnap(d.id, d.data() as Record<string, any>));
+    }
+  } else {
+    const snap = await db.collection('products').get();
+    rawProducts = snap.docs.map((d) => mapDocSnap(d.id, d.data() as Record<string, any>));
+  }
 
   const matchingProducts = filterProductsByAdjustmentScope(
     rawProducts.map((r) => r.product),
@@ -401,8 +423,14 @@ export async function bulkAdjustProductPricesServer(
       categories: params.categories,
     }
   );
+  const requestedIdSet = requestedIds.length > 0 ? new Set(requestedIds) : null;
   const targetDocIds = new Set(matchingProducts.map((p) => p.id || p.slug));
-  const targets = rawProducts.filter((r) => targetDocIds.has(r.docId) || targetDocIds.has(r.product.slug));
+  const targets = rawProducts.filter((r) => {
+    const inScope = targetDocIds.has(r.docId) || targetDocIds.has(r.product.slug);
+    if (!inScope) return false;
+    if (!requestedIdSet) return true;
+    return requestedIdSet.has(r.docId) || requestedIdSet.has(r.product.slug);
+  });
 
   const { standardFactor, nextDayFactor, sameDayFactor } = resolveBulkAdjustmentFactors({
     adjustmentMode: params.adjustmentMode,
@@ -417,7 +445,7 @@ export async function bulkAdjustProductPricesServer(
   let updatedCount = 0;
   let failedCount = 0;
 
-  const batchSize = 10;
+  const batchSize = 15;
   for (let i = 0; i < targets.length; i += batchSize) {
     const batch = targets.slice(i, i + batchSize);
     await Promise.all(
