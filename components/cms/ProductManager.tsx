@@ -8,6 +8,7 @@ import { Modal } from '@/components/ui/Modal';
 import { ProductForm } from './ProductForm';
 import { ImageWithFallback } from '@/components/storefront/ImageWithFallback';
 import { formatCurrency, calculateDiscount, slugify } from '@/lib/utils';
+import { resolveHiddenPriceCta } from '@/lib/signToday';
 import {
   invalidateProductsCache,
   bulkUpdateProductStatus,
@@ -666,6 +667,8 @@ export function ProductManager({
         features: sourceProduct.features ? [...sourceProduct.features] : undefined,
         isActive: sourceProduct.isActive !== false,
         hidePriceTable: Boolean(sourceProduct.hidePriceTable),
+        hiddenPriceCta: sourceProduct.hiddenPriceCta,
+        signTodayUrl: sourceProduct.signTodayUrl,
         showInMoreProducts: Boolean(sourceProduct.showInMoreProducts),
       };
 
@@ -685,13 +688,20 @@ export function ProductManager({
     if (!targetId) return;
     const current = Boolean(product.hidePriceTable);
     const newHide = !current;
+    const activeCta = resolveHiddenPriceCta(product.hiddenPriceCta);
+    const modeLabel =
+      activeCta === 'signtoday'
+        ? 'Sign Today'
+        : activeCta === 'both'
+        ? 'WhatsApp + Sign Today'
+        : 'WhatsApp Instant Quote';
     try {
       await onUpdateProduct(targetId, { hidePriceTable: newHide });
       showNotification(
         'success',
         newHide
-          ? `💬 "${product.title}" price table hidden. Storefront now shows WhatsApp Instant Quote!`
-          : `✅ "${product.title}" price table restored to storefront.`
+          ? `"${product.title}" price table hidden. Storefront now shows ${modeLabel}!`
+          : `"${product.title}" price table restored to storefront.`
       );
     } catch (err: any) {
       console.error('Failed to toggle price table:', err);
@@ -1058,22 +1068,46 @@ export function ProductManager({
 
                       {/* Price */}
                       <td className="py-3.5 px-4">
-                        {product.hidePriceTable ? (
-                          <div>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleHidePriceTable(product)}
-                              className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-800 bg-emerald-100/90 hover:bg-emerald-200 border border-emerald-300 px-2 py-0.5 rounded-md cursor-pointer transition-colors shadow-2xs"
-                              title="Price table hidden on storefront. Click to restore table."
-                            >
-                              <WhatsappLogo weight="fill" className="h-3 w-3 text-emerald-600" />
-                              <span>WA Quote</span>
-                            </button>
-                            <div className="text-[10px] text-slate-400 mt-0.5 font-medium">
-                              Table Off
+                        {product.hidePriceTable ? (() => {
+                          const ctaMode = resolveHiddenPriceCta(product.hiddenPriceCta);
+                          const badgeLabel =
+                            ctaMode === 'signtoday'
+                              ? 'Sign Today'
+                              : ctaMode === 'both'
+                              ? 'WA + ST'
+                              : 'WA Quote';
+                          const badgeStyle =
+                            ctaMode === 'signtoday'
+                              ? 'text-[#012169] bg-blue-100/90 hover:bg-blue-200 border-blue-300'
+                              : ctaMode === 'both'
+                              ? 'text-[#012169] bg-indigo-100/90 hover:bg-indigo-200 border-indigo-300'
+                              : 'text-emerald-800 bg-emerald-100/90 hover:bg-emerald-200 border-emerald-300';
+                          return (
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleHidePriceTable(product)}
+                                className={`inline-flex items-center gap-1 text-[10px] font-black border px-2 py-0.5 rounded-md cursor-pointer transition-colors shadow-2xs ${badgeStyle}`}
+                                title={`Price table hidden on storefront (${badgeLabel}). Click to restore table.`}
+                              >
+                                {ctaMode === 'signtoday' ? (
+                                  <ArrowSquareOut weight="bold" className="h-3 w-3 text-[#012169]" />
+                                ) : (
+                                  <WhatsappLogo
+                                    weight="fill"
+                                    className={`h-3 w-3 ${
+                                      ctaMode === 'both' ? 'text-[#012169]' : 'text-emerald-600'
+                                    }`}
+                                  />
+                                )}
+                                <span>{badgeLabel}</span>
+                              </button>
+                              <div className="text-[10px] text-slate-400 mt-0.5 font-medium">
+                                Table Off
+                              </div>
                             </div>
-                          </div>
-                        ) : (
+                          );
+                        })() : (
                           <>
                             <div className="font-black text-slate-900">
                               {formatCurrency(activePrice)}

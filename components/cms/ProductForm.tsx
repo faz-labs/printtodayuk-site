@@ -3,8 +3,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Product, ProductInput, CategoryConfig, CustomField, QuantityTier, PriceMatrixConfig } from '@/lib/types';
+import { Product, ProductInput, CategoryConfig, CustomField, QuantityTier, PriceMatrixConfig, HiddenPriceCta } from '@/lib/types';
 import { slugify } from '@/lib/utils';
+import { SIGN_TODAY_DEFAULT_URL, isValidHttpsUrl, resolveHiddenPriceCta } from '@/lib/signToday';
 import { getProductPricingData } from '@/lib/db';
 import { getAdminAuthHeaders } from '@/lib/auth-context';
 import { cleanOptionDisplayName } from '@/lib/pricingEngine';
@@ -150,6 +151,8 @@ export function ProductForm({
   const [isSameDayAvailable, setIsSameDayAvailable] = useState(true);
   const [isActive, setIsActive] = useState(true);
   const [hidePriceTable, setHidePriceTable] = useState(false);
+  const [hiddenPriceCta, setHiddenPriceCta] = useState<HiddenPriceCta>('whatsapp');
+  const [signTodayUrl, setSignTodayUrl] = useState<string>('');
   const [showInMoreProducts, setShowInMoreProducts] = useState(false);
   const [maxSameDayQuantity, setMaxSameDayQuantity] = useState<string>('');
   const [maxNextDayQuantity, setMaxNextDayQuantity] = useState<string>('');
@@ -278,6 +281,8 @@ export function ProductForm({
       setIsSameDayAvailable(initialProduct.isSameDayAvailable);
       setIsActive(initialProduct.isActive !== false);
       setHidePriceTable(Boolean(initialProduct.hidePriceTable));
+      setHiddenPriceCta(resolveHiddenPriceCta(initialProduct.hiddenPriceCta));
+      setSignTodayUrl(initialProduct.signTodayUrl || '');
       setShowInMoreProducts(Boolean(initialProduct.showInMoreProducts));
       setMaxSameDayQuantity(
         initialProduct.maxSameDayQuantity !== undefined && initialProduct.maxSameDayQuantity !== null
@@ -357,6 +362,8 @@ export function ProductForm({
       setIsSameDayAvailable(true);
       setIsActive(true);
       setHidePriceTable(false);
+      setHiddenPriceCta('whatsapp');
+      setSignTodayUrl('');
       setShowInMoreProducts(false);
       setMaxSameDayQuantity('');
       setMaxNextDayQuantity('');
@@ -1045,6 +1052,14 @@ export function ProductForm({
       return;
     }
 
+    const trimmedSignTodayUrl = signTodayUrl.trim();
+    if (trimmedSignTodayUrl !== '' && !isValidHttpsUrl(trimmedSignTodayUrl)) {
+      setError(
+        'Sign Today link must be a valid https:// URL (e.g. https://www.signtoday.co.uk/all-products).'
+      );
+      return;
+    }
+
     // Filter valid custom fields (must have a name and at least one option)
     const validCustomFields = customFields
       .filter((f) => f.name.trim().length > 0 && f.options.length > 0)
@@ -1089,6 +1104,8 @@ export function ProductForm({
         customFields: validCustomFields.length > 0 ? validCustomFields : [],
         isActive,
         hidePriceTable: Boolean(hidePriceTable),
+        hiddenPriceCta,
+        signTodayUrl: trimmedSignTodayUrl,
         showInMoreProducts: Boolean(showInMoreProducts),
       };
 
@@ -1973,29 +1990,51 @@ export function ProductForm({
                 />
               </div>
 
-              {/* WhatsApp Quote Only (Hide Price Table) Toggle */}
+              {/* Hide Price Table Toggle */}
               <div
                 className={`p-3 rounded-2xl border transition-all flex items-center justify-between ${
                   hidePriceTable
-                    ? 'bg-emerald-50/80 border-emerald-300 ring-1 ring-emerald-300/50'
+                    ? hiddenPriceCta === 'signtoday'
+                      ? 'bg-blue-50/80 border-[#012169]/40 ring-1 ring-[#012169]/30'
+                      : 'bg-emerald-50/80 border-emerald-300 ring-1 ring-emerald-300/50'
                     : 'bg-slate-50 border-slate-200'
                 }`}
               >
                 <div className="flex items-center gap-2">
-                  <WhatsappLogo
-                    weight="fill"
-                    className={`h-4 w-4 ${hidePriceTable ? 'text-[#25D366]' : 'text-slate-400'}`}
-                  />
+                  {hidePriceTable && hiddenPriceCta === 'signtoday' ? (
+                    <Globe weight="fill" className="h-4 w-4 text-[#012169]" />
+                  ) : (
+                    <WhatsappLogo
+                      weight="fill"
+                      className={`h-4 w-4 ${hidePriceTable ? 'text-[#25D366]' : 'text-slate-400'}`}
+                    />
+                  )}
                   <div>
                     <div
                       className={`text-xs font-bold ${
-                        hidePriceTable ? 'text-emerald-950 font-black' : 'text-slate-900'
+                        hidePriceTable
+                          ? hiddenPriceCta === 'signtoday'
+                            ? 'text-[#012169] font-black'
+                            : 'text-emerald-950 font-black'
+                          : 'text-slate-900'
                       }`}
                     >
-                      {hidePriceTable ? 'WhatsApp Quote (Active)' : 'Hide Price Table'}
+                      {hidePriceTable
+                        ? hiddenPriceCta === 'signtoday'
+                          ? 'Hide Price (Sign Today)'
+                          : hiddenPriceCta === 'both'
+                          ? 'Hide Price (WA + ST)'
+                          : 'Hide Price (WhatsApp)'
+                        : 'Hide Price Table'}
                     </div>
                     <div className="text-[10px] text-slate-500">
-                      {hidePriceTable ? 'Price table hidden on storefront' : 'Get instant quote on WhatsApp'}
+                      {hidePriceTable
+                        ? hiddenPriceCta === 'signtoday'
+                          ? 'Links customers to Sign Today'
+                          : hiddenPriceCta === 'both'
+                          ? 'WhatsApp quote + Sign Today link'
+                          : 'Price table hidden on storefront'
+                        : 'Show WhatsApp or Sign Today CTA'}
                     </div>
                   </div>
                 </div>
@@ -2003,7 +2042,7 @@ export function ProductForm({
                   type="checkbox"
                   checked={hidePriceTable}
                   onChange={(e) => setHidePriceTable(e.target.checked)}
-                  className="h-5 w-5 rounded-md text-[#25D366] focus:ring-[#25D366] cursor-pointer"
+                  className="h-5 w-5 rounded-md text-[#012169] focus:ring-[#012169] cursor-pointer"
                 />
               </div>
 
@@ -2041,6 +2080,104 @@ export function ProductForm({
                 />
               </div>
             </div>
+
+            {/* Hidden Price CTA Configuration (shown directly below toggles when Hide Price Table is ON) */}
+            {hidePriceTable && (() => {
+              const trimmedUrl = signTodayUrl.trim();
+              const hasInvalidUrl = trimmedUrl !== '' && !isValidHttpsUrl(trimmedUrl);
+              const previewText =
+                hiddenPriceCta === 'signtoday'
+                  ? 'Storefront: Sign Today trade prices button'
+                  : hiddenPriceCta === 'both'
+                  ? 'Storefront: WhatsApp quote + Sign Today button'
+                  : 'Storefront: Instant quote via WhatsApp';
+
+              return (
+                <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/90 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        Show instead of price
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Choose which button customers see when the price table is hidden
+                      </div>
+                    </div>
+
+                    <div
+                      role="radiogroup"
+                      aria-label="Show instead of price"
+                      className="inline-flex rounded-xl bg-white p-1 border border-slate-200 shadow-2xs self-start sm:self-auto"
+                    >
+                      {(
+                        [
+                          { value: 'whatsapp', label: 'WhatsApp' },
+                          { value: 'signtoday', label: 'Sign Today' },
+                          { value: 'both', label: 'Both' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = hiddenPriceCta === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => setHiddenPriceCta(opt.value)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                              active
+                                ? opt.value === 'whatsapp'
+                                  ? 'bg-[#25D366] text-white shadow-xs'
+                                  : 'bg-[#012169] text-white shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {(hiddenPriceCta === 'signtoday' || hiddenPriceCta === 'both') && (
+                    <div className="space-y-1">
+                      <label className="block text-xs font-bold text-slate-800">
+                        Sign Today link (optional)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="url"
+                        value={signTodayUrl}
+                        onChange={(e) => setSignTodayUrl(e.target.value)}
+                        placeholder={SIGN_TODAY_DEFAULT_URL}
+                        className={`w-full h-10 px-3.5 rounded-xl bg-white border text-xs text-slate-900 focus:outline-hidden ${
+                          hasInvalidUrl
+                            ? 'border-rose-400 focus:border-rose-500 ring-1 ring-rose-300'
+                            : 'border-slate-200 focus:border-[#012169]'
+                        }`}
+                      />
+                      {hasInvalidUrl ? (
+                        <p className="text-[11px] font-semibold text-rose-600 flex items-center gap-1">
+                          <WarningCircle weight="fill" className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            Link must start with https:// and be a valid URL (e.g. {SIGN_TODAY_DEFAULT_URL}).
+                          </span>
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">
+                          Leave empty to send customers to all products. Paste a matching Sign Today product or category page for a better match.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-slate-200/80 flex items-center gap-1.5 text-[11px] font-semibold text-[#012169]">
+                    <CheckCircle weight="fill" className="h-3.5 w-3.5 shrink-0 text-[#012169]" />
+                    <span>{previewText}</span>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Description */}
             <div>

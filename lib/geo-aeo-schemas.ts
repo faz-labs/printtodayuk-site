@@ -330,3 +330,109 @@ export const HOMEPAGE_AEO_FAQS = [
       'Yes. We utilize industrial Direct-to-Film (DTF) apparel printing at our London studio. We offer single custom samples up to bulk orders of 1,000+ units with vibrant, wash-durable full-color graphics on 100% cotton garments.',
   },
 ];
+
+/**
+ * 6. Product Schema Generator
+ * Omits Offer.price and priceValidUntil when hidePriceTable is enabled so hidden-price
+ * products never leak a numeric price in JSON-LD structured data.
+ */
+export function getProductSchema(
+  product: {
+    id?: string;
+    slug?: string;
+    title: string;
+    description?: string;
+    category?: string;
+    price?: number;
+    hidePriceTable?: boolean;
+  },
+  options: {
+    baseUrl?: string;
+    canonicalUrl: string;
+    productImages: string[];
+  }
+) {
+  const siteBaseUrl = (options.baseUrl || BASE_URL).replace(/\/+$/, '');
+  const hidePrice = Boolean(product.hidePriceTable);
+
+  const offer: Record<string, any> = {
+    '@type': 'Offer',
+    url: options.canonicalUrl,
+    priceCurrency: 'GBP',
+    ...(hidePrice
+      ? {}
+      : {
+          price: (product.price && product.price > 0 ? product.price : 14.69).toFixed(2),
+          priceValidUntil: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)
+            .toISOString()
+            .split('T')[0],
+        }),
+    itemCondition: 'https://schema.org/NewCondition',
+    availability: 'https://schema.org/InStock',
+    seller: {
+      '@type': 'Organization',
+      name: 'Print Today UK',
+      url: siteBaseUrl,
+    },
+    hasMerchantReturnPolicy: {
+      '@type': 'MerchantReturnPolicy',
+      applicableCountry: 'GB',
+      returnPolicyCategory: 'https://schema.org/MerchantReturnFiniteReturnWindow',
+      merchantReturnDays: 14,
+      returnMethod: 'https://schema.org/ReturnByMail',
+      returnFees: 'https://schema.org/FreeReturn',
+    },
+    shippingDetails: {
+      '@type': 'OfferShippingDetails',
+      shippingRate: {
+        '@type': 'MonetaryAmount',
+        value: '0.00',
+        currency: 'GBP',
+      },
+      shippingDestination: {
+        '@type': 'DefinedRegion',
+        addressCountry: 'GB',
+      },
+      deliveryTime: {
+        '@type': 'ShippingDeliveryTime',
+        handlingTime: {
+          '@type': 'QuantitativeValue',
+          minValue: 0,
+          maxValue: 1,
+          unitCode: 'DAY',
+        },
+        transitTime: {
+          '@type': 'QuantitativeValue',
+          minValue: 0,
+          maxValue: 3,
+          unitCode: 'DAY',
+        },
+      },
+    },
+  };
+
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'Product',
+    name: product.title,
+    image: options.productImages,
+    description:
+      product.description ||
+      `Custom ${product.title} expertly printed in London with express same-day turnaround, collection, or courier delivery.`,
+    sku: product.slug || product.id,
+    mpn: product.id || product.slug,
+    brand: {
+      '@type': 'Brand',
+      name: 'Print Today UK',
+    },
+    category: product.category,
+    offers: offer,
+    aggregateRating: {
+      '@type': 'AggregateRating',
+      ratingValue: '4.6',
+      reviewCount: '90',
+      bestRating: '5',
+      worstRating: '1',
+    },
+  };
+}

@@ -1,5 +1,7 @@
 export type ProductCategory = string;
 
+export type HiddenPriceCta = 'whatsapp' | 'signtoday' | 'both';
+
 export type InquiryType = 'call_me' | 'quote' | 'general';
 
 export interface CustomField {
@@ -51,7 +53,9 @@ export interface Product {
   features?: string[];
   customFields?: CustomField[];
   isActive?: boolean; // Controls whether product is published / visible on storefront
-  hidePriceTable?: boolean; // When true, hides price table on storefront and displays 'Get Instant Quote via WhatsApp'
+  hidePriceTable?: boolean; // When true, hides price table on storefront and shows the configured hidden-price CTA
+  hiddenPriceCta?: HiddenPriceCta; // used only when hidePriceTable is true; default 'whatsapp'
+  signTodayUrl?: string; // optional deep link to the matching Sign Today page; falls back to SIGN_TODAY_DEFAULT_URL
   showInMoreProducts?: boolean; // When true, lists this product alphabetically in the More Products mega menu
   createdAt: number;
   updatedAt: number;

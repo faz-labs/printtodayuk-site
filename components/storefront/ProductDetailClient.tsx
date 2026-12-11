@@ -23,9 +23,12 @@ import {
   ChatCircleDots,
   WhatsappLogo,
   Question,
+  ArrowUpRight,
 } from '@phosphor-icons/react';
 import { Product, CustomField } from '@/lib/types';
 import { formatCurrency } from '@/lib/utils';
+import { buildSignTodayUrl, resolveHiddenPriceCta } from '@/lib/signToday';
+import { trackConversion } from '@/lib/analytics';
 import { ImageWithFallback } from '@/components/storefront/ImageWithFallback';
 import { ProductCard } from '@/components/storefront/ProductCard';
 import { useCallMe } from '@/components/storefront/CallMeContext';
@@ -1242,124 +1245,243 @@ export function ProductDetailClient({
               )}
             </div>
 
-            {/* ================= CONDITIONAL: WHATSAPP INSTANT QUOTE vs PRICE MATRIX ================= */}
-            {product.hidePriceTable ? (
-              <div className="pt-2 space-y-4">
-                {/* High-Converting WhatsApp Instant Quote Panel */}
-                <div className="rounded-2xl bg-gradient-to-br from-emerald-500/10 via-emerald-500/5 to-white border-2 border-emerald-500/30 p-5 sm:p-6 shadow-sm relative overflow-hidden">
-                  <div className="absolute top-0 right-0 w-48 h-48 bg-[#25D366]/10 rounded-full blur-2xl pointer-events-none" />
+            {/* ================= CONDITIONAL: HIDDEN PRICE CTA (WHATSAPP / SIGN TODAY / BOTH) vs PRICE MATRIX ================= */}
+            {product.hidePriceTable ? (() => {
+              const cta = resolveHiddenPriceCta(product.hiddenPriceCta);
+              const signTodayHref = buildSignTodayUrl(product);
+              const handleSignTodayClick = () => {
+                trackConversion('signtoday_click', {
+                  product: product.slug || product.id || '',
+                  mode: cta,
+                });
+              };
 
-                  <div className="relative z-10 space-y-4">
-                    {/* Header */}
-                    <div>
-                      <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#25D366] text-white text-xs font-black shadow-xs mb-2.5">
-                        <WhatsappLogo weight="fill" className="h-4 w-4" />
-                        <span>Instant Studio Quote via WhatsApp</span>
-                      </div>
-                      <h3 className="text-lg sm:text-xl font-black text-slate-900 leading-snug">
-                        Get Direct Studio Pricing for {product.title}
-                      </h3>
-                      <p className="text-xs sm:text-sm text-slate-600 mt-1">
-                        Chat directly with our London print specialists. We calculate bespoke trade pricing for your selected specifications and reply on WhatsApp in under 5 minutes.
-                      </p>
-                    </div>
+              if (cta === 'signtoday') {
+                return (
+                  <div className="pt-2 space-y-4">
+                    {/* Sign Today Sister-Site Trade Prices Panel */}
+                    <div className="rounded-2xl bg-gradient-to-br from-[#012169]/10 via-blue-50/50 to-white border-2 border-[#012169]/25 p-5 sm:p-6 shadow-sm relative overflow-hidden">
+                      <div className="absolute top-0 right-0 w-48 h-48 bg-[#012169]/10 rounded-full blur-2xl pointer-events-none" />
 
-                    {/* Dynamic Real-Time Specifications Box */}
-                    <div className="p-3.5 rounded-xl bg-white border border-emerald-200/80 shadow-2xs space-y-2">
-                      <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between">
-                        <span>Your Selected Specifications:</span>
-                        <span className="text-emerald-600 font-semibold lowercase">updates live</span>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {Object.entries(activeOptions).map(([key, val]) => (
-                          <span
-                            key={key}
-                            className="inline-flex items-center px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-950 text-xs font-bold border border-emerald-200/70"
-                          >
-                            <span className="text-emerald-700/80 font-medium mr-1.5">{key}:</span>
-                            {cleanOptionDisplayName(val)}
+                      <div className="relative z-10 space-y-4">
+                        {/* Header */}
+                        <div>
+                          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#012169] text-white text-xs font-black shadow-xs mb-2.5">
+                            <ArrowUpRight weight="bold" className="h-3.5 w-3.5" />
+                            <span>Trade prices on our sister site</span>
+                          </div>
+                          <h3 className="text-lg sm:text-xl font-black text-slate-900 leading-snug">
+                            Get deal-breaker prices on {product.title}
+                          </h3>
+                          <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                            View more products and our best trade prices at Sign Today, our sister company for banners, signs and displays.
+                          </p>
+                        </div>
+
+                        {/* Dynamic Real-Time Specifications Box */}
+                        <div className="p-3.5 rounded-xl bg-white border border-blue-200/80 shadow-2xs space-y-2">
+                          <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between">
+                            <span>Your Selected Specifications:</span>
+                            <span className="text-[#012169] font-semibold lowercase">updates live</span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {Object.entries(activeOptions).map(([key, val]) => (
+                              <span
+                                key={key}
+                                className="inline-flex items-center px-2.5 py-1 rounded-lg bg-blue-50/80 text-[#012169] text-xs font-bold border border-blue-200/80"
+                              >
+                                <span className="text-[#012169]/75 font-medium mr-1.5">{key}:</span>
+                                {cleanOptionDisplayName(val)}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Primary CTA: Sign Today */}
+                        <a
+                          href={signTodayHref}
+                          target="_blank"
+                          rel="noopener"
+                          data-loc="product_signtoday"
+                          onClick={handleSignTodayClick}
+                          className="w-full min-h-14 py-2 px-4 rounded-xl bg-[#012169] hover:bg-[#01184d] text-white flex items-center justify-center gap-2.5 shadow-lg shadow-[#012169]/25 hover:shadow-xl transition-all cursor-pointer transform hover:-translate-y-0.5 text-center"
+                        >
+                          <span className="flex flex-col items-center leading-tight">
+                            <span className="font-black text-sm sm:text-base">
+                              View More Products &amp; Deal-Breaker Prices
+                            </span>
+                            <span className="text-[11px] font-semibold text-blue-100">
+                              on signtoday.co.uk
+                            </span>
                           </span>
-                        ))}
+                          <ArrowUpRight weight="bold" className="h-5 w-5 text-white shrink-0" />
+                        </a>
+
+                        {/* Secondary Actions: Call Back & Phone */}
+                        <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200/80">
+                          <button
+                            type="button"
+                            onClick={handleConfirmOrder}
+                            className="flex items-center justify-center gap-2 h-11 rounded-xl bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs border border-slate-300 transition-colors cursor-pointer shadow-2xs"
+                          >
+                            <Phone weight="fill" className="h-4 w-4 text-[#012169]" />
+                            <span>Request Call Back</span>
+                          </button>
+                          <a
+                            href="tel:03300103521"
+                            data-loc="product_page"
+                            className="flex items-center justify-center gap-2 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs transition-colors"
+                          >
+                            <Phone weight="bold" className="h-4 w-4 text-[#C8102E]" />
+                            <span>Call 0330 010 3521</span>
+                          </a>
+                        </div>
                       </div>
                     </div>
+                  </div>
+                );
+              }
 
-                    {/* Quantity Required Input */}
-                    <div>
-                      <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                        Estimated Quantity Needed (Units)
-                      </label>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={customQuantityInput}
-                          onChange={(e) => setCustomQuantityInput(e.target.value.replace(/[^0-9]/g, ''))}
-                          placeholder="e.g. 50, 100, 250, 500, 1000..."
-                          className="flex-1 h-12 px-4 rounded-xl border-2 border-emerald-200 focus:border-[#25D366] bg-white text-slate-900 font-bold text-sm focus:outline-hidden focus:ring-2 focus:ring-[#25D366]/20 transition-all placeholder:text-slate-400 placeholder:font-normal"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setCustomQuantityInput('100')}
-                          className="px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
-                        >
-                          100
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCustomQuantityInput('250')}
-                          className="px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
-                        >
-                          250
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCustomQuantityInput('500')}
-                          className="px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
-                        >
-                          500
-                        </button>
+              return (
+                <div className="pt-2 space-y-4">
+                  {/* High-Converting WhatsApp Instant Quote Panel */}
+                  <div className="rounded-2xl bg-gradient-to-br from-emerald-500/10 via-emerald-500/5 to-white border-2 border-emerald-500/30 p-5 sm:p-6 shadow-sm relative overflow-hidden">
+                    <div className="absolute top-0 right-0 w-48 h-48 bg-[#25D366]/10 rounded-full blur-2xl pointer-events-none" />
+
+                    <div className="relative z-10 space-y-4">
+                      {/* Header */}
+                      <div>
+                        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#25D366] text-white text-xs font-black shadow-xs mb-2.5">
+                          <WhatsappLogo weight="fill" className="h-4 w-4" />
+                          <span>Instant Studio Quote via WhatsApp</span>
+                        </div>
+                        <h3 className="text-lg sm:text-xl font-black text-slate-900 leading-snug">
+                          Get Direct Studio Pricing for {product.title}
+                        </h3>
+                        <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                          Chat directly with our London print specialists. We calculate bespoke trade pricing for your selected specifications and reply on WhatsApp in under 5 minutes.
+                        </p>
                       </div>
-                    </div>
 
-                    {/* BIG PRIMARY CTA: Get Instant Quote on WhatsApp */}
-                    <a
-                      href={buildWhatsAppUrl(true)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      data-loc="product_page"
-                      className="w-full h-14 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-white font-black text-base sm:text-lg flex items-center justify-center gap-3 shadow-lg shadow-[#25D366]/30 hover:shadow-xl transition-all cursor-pointer transform hover:-translate-y-0.5"
-                    >
-                      <WhatsappLogo weight="fill" className="h-7 w-7 text-white" />
-                      <span>Get Instant Quote on WhatsApp</span>
-                    </a>
+                      {/* Dynamic Real-Time Specifications Box */}
+                      <div className="p-3.5 rounded-xl bg-white border border-emerald-200/80 shadow-2xs space-y-2">
+                        <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between">
+                          <span>Your Selected Specifications:</span>
+                          <span className="text-emerald-600 font-semibold lowercase">updates live</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {Object.entries(activeOptions).map(([key, val]) => (
+                            <span
+                              key={key}
+                              className="inline-flex items-center px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-950 text-xs font-bold border border-emerald-200/70"
+                            >
+                              <span className="text-emerald-700/80 font-medium mr-1.5">{key}:</span>
+                              {cleanOptionDisplayName(val)}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
 
-                    <div className="flex items-center justify-center gap-2 text-center text-[11px] text-slate-500">
-                      <CheckCircle weight="fill" className="h-3.5 w-3.5 text-emerald-600" />
-                      <span>Specifications &amp; product link are pre-filled — just tap Send!</span>
-                    </div>
+                      {/* Quantity Required Input */}
+                      <div>
+                        <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                          Estimated Quantity Needed (Units)
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={customQuantityInput}
+                            onChange={(e) => setCustomQuantityInput(e.target.value.replace(/[^0-9]/g, ''))}
+                            placeholder="e.g. 50, 100, 250, 500, 1000..."
+                            className="flex-1 h-12 px-4 rounded-xl border-2 border-emerald-200 focus:border-[#25D366] bg-white text-slate-900 font-bold text-sm focus:outline-hidden focus:ring-2 focus:ring-[#25D366]/20 transition-all placeholder:text-slate-400 placeholder:font-normal"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setCustomQuantityInput('100')}
+                            className="px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                          >
+                            100
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCustomQuantityInput('250')}
+                            className="px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                          >
+                            250
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCustomQuantityInput('500')}
+                            className="px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                          >
+                            500
+                          </button>
+                        </div>
+                      </div>
 
-                    {/* Secondary Actions: Call Back & Phone */}
-                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200/80">
-                      <button
-                        type="button"
-                        onClick={handleConfirmOrder}
-                        className="flex items-center justify-center gap-2 h-11 rounded-xl bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs border border-slate-300 transition-colors cursor-pointer shadow-2xs"
-                      >
-                        <Phone weight="fill" className="h-4 w-4 text-[#012169]" />
-                        <span>Request Call Back</span>
-                      </button>
+                      {/* BIG PRIMARY CTA: Get Instant Quote on WhatsApp */}
                       <a
-                        href="tel:03300103521"
+                        href={buildWhatsAppUrl(true)}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         data-loc="product_page"
-                        className="flex items-center justify-center gap-2 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs transition-colors"
+                        className="w-full h-14 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-white font-black text-base sm:text-lg flex items-center justify-center gap-3 shadow-lg shadow-[#25D366]/30 hover:shadow-xl transition-all cursor-pointer transform hover:-translate-y-0.5"
                       >
-                        <Phone weight="bold" className="h-4 w-4 text-[#C8102E]" />
-                        <span>Call 0330 010 3521</span>
+                        <WhatsappLogo weight="fill" className="h-7 w-7 text-white" />
+                        <span>Get Instant Quote on WhatsApp</span>
                       </a>
+
+                      <div className="flex items-center justify-center gap-2 text-center text-[11px] text-slate-500">
+                        <CheckCircle weight="fill" className="h-3.5 w-3.5 text-emerald-600" />
+                        <span>Specifications &amp; product link are pre-filled — just tap Send!</span>
+                      </div>
+
+                      {/* Secondary Sign Today CTA in 'both' mode */}
+                      {cta === 'both' && (
+                        <a
+                          href={signTodayHref}
+                          target="_blank"
+                          rel="noopener"
+                          data-loc="product_signtoday"
+                          onClick={handleSignTodayClick}
+                          className="w-full min-h-12 py-2 px-4 rounded-xl bg-white hover:bg-blue-50/70 border-2 border-[#012169] text-[#012169] flex items-center justify-center gap-2 shadow-2xs transition-all cursor-pointer text-center"
+                        >
+                          <span className="flex flex-col items-center leading-tight">
+                            <span className="font-black text-xs sm:text-sm">
+                              View More Products &amp; Deal-Breaker Prices
+                            </span>
+                            <span className="text-[10px] font-semibold text-[#012169]/75">
+                              on signtoday.co.uk
+                            </span>
+                          </span>
+                          <ArrowUpRight weight="bold" className="h-4 w-4 text-[#012169] shrink-0" />
+                        </a>
+                      )}
+
+                      {/* Secondary Actions: Call Back & Phone */}
+                      <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200/80">
+                        <button
+                          type="button"
+                          onClick={handleConfirmOrder}
+                          className="flex items-center justify-center gap-2 h-11 rounded-xl bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs border border-slate-300 transition-colors cursor-pointer shadow-2xs"
+                        >
+                          <Phone weight="fill" className="h-4 w-4 text-[#012169]" />
+                          <span>Request Call Back</span>
+                        </button>
+                        <a
+                          href="tel:03300103521"
+                          data-loc="product_page"
+                          className="flex items-center justify-center gap-2 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs transition-colors"
+                        >
+                          <Phone weight="bold" className="h-4 w-4 text-[#C8102E]" />
+                          <span>Call 0330 010 3521</span>
+                        </a>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            ) : (
+              );
+            })() : (
               <div className="pt-2">
               {/* Header info bar above table showing current selection & VAT Toggle */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-2.5">

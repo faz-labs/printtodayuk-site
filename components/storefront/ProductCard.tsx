@@ -2,9 +2,10 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { WhatsappLogo } from '@phosphor-icons/react';
+import { WhatsappLogo, ArrowUpRight } from '@phosphor-icons/react';
 import { Product } from '@/lib/types';
 import { formatCurrency } from '@/lib/utils';
+import { resolveHiddenPriceCta } from '@/lib/signToday';
 import { ImageWithFallback } from './ImageWithFallback';
 
 interface ProductCardProps {
@@ -36,17 +37,35 @@ export function ProductCard({ product }: ProductCardProps) {
         </h3>
 
         <div className="pt-0.5">
-          {product.hidePriceTable ? (
-            <div className="space-y-1">
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 text-xs font-bold border border-emerald-200">
-                <WhatsappLogo weight="fill" className="h-3.5 w-3.5 text-[#25D366]" />
-                <span>Quote via WhatsApp</span>
-              </span>
-              <p className="text-xs text-slate-500 leading-tight">
-                Instant studio trade pricing
-              </p>
-            </div>
-          ) : (
+          {product.hidePriceTable ? (() => {
+            const hiddenCta = resolveHiddenPriceCta(product.hiddenPriceCta);
+            if (hiddenCta === 'signtoday') {
+              return (
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#012169]/10 text-[#012169] text-xs font-bold border border-[#012169]/25">
+                    <ArrowUpRight weight="bold" className="h-3.5 w-3.5 text-[#012169]" />
+                    <span>Best price at Sign Today</span>
+                  </span>
+                  <p className="text-xs text-slate-500 leading-tight">
+                    View deal on our trade site
+                  </p>
+                </div>
+              );
+            }
+            return (
+              <div className="space-y-1">
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 text-xs font-bold border border-emerald-200">
+                  <WhatsappLogo weight="fill" className="h-3.5 w-3.5 text-[#25D366]" />
+                  <span>Quote via WhatsApp</span>
+                </span>
+                <p className="text-xs text-slate-500 leading-tight">
+                  {hiddenCta === 'both'
+                    ? 'or best price at Sign Today'
+                    : 'Instant studio trade pricing'}
+                </p>
+              </div>
+            );
+          })() : (
             <>
               <p className="text-sm sm:text-base font-bold text-slate-900">
                 From {formatCurrency(activePrice)} each

@@ -2,7 +2,7 @@ import React from 'react';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { getProductById, getProducts } from '@/lib/db';
-import { SOCIAL_SAME_AS_URLS } from '@/lib/geo-aeo-schemas';
+import { SOCIAL_SAME_AS_URLS, getProductSchema } from '@/lib/geo-aeo-schemas';
 import { ProductDetailClient } from '@/components/storefront/ProductDetailClient';
 
 // Revalidate product pages every 5 minutes (ISR) to cache static HTML on Edge CDN
@@ -118,6 +118,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 
   const metaDescription = priorityMeta
     ? priorityMeta.description
+    : product.hidePriceTable
+    ? `${product.title} printed in-house in London. High quality finish, sharp colour. Same-day options, collect free from Green St E7.`
     : `${product.title} printed in-house in London from £${fromPrice}. High quality finish, sharp colour. Same-day options, collect free from Green St E7.`;
 
   // Commercial intent & local London keywords
@@ -214,79 +216,12 @@ export default async function ProductDetailPage({ params }: PageProps) {
 
   const primaryImage = productImages[0] || `${baseUrl}/logo.png`;
 
-  // 1. Schema.org Product Structured Data
-  const productSchema = {
-    '@context': 'https://schema.org',
-    '@type': 'Product',
-    name: product.title,
-    image: productImages,
-    description:
-      product.description ||
-      `Custom ${product.title} expertly printed in London with express same-day turnaround, collection, or courier delivery.`,
-    sku: product.slug || product.id,
-    mpn: product.id || product.slug,
-    brand: {
-      '@type': 'Brand',
-      name: 'Print Today UK',
-    },
-    category: product.category,
-    offers: {
-      '@type': 'Offer',
-      url: canonicalUrl,
-      priceCurrency: 'GBP',
-      price: (product.price && product.price > 0 ? product.price : 14.69).toFixed(2),
-      priceValidUntil: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-      itemCondition: 'https://schema.org/NewCondition',
-      availability: 'https://schema.org/InStock',
-      seller: {
-        '@type': 'Organization',
-        name: 'Print Today UK',
-        url: baseUrl,
-      },
-      hasMerchantReturnPolicy: {
-        '@type': 'MerchantReturnPolicy',
-        applicableCountry: 'GB',
-        returnPolicyCategory: 'https://schema.org/MerchantReturnFiniteReturnWindow',
-        merchantReturnDays: 14,
-        returnMethod: 'https://schema.org/ReturnByMail',
-        returnFees: 'https://schema.org/FreeReturn',
-      },
-      shippingDetails: {
-        '@type': 'OfferShippingDetails',
-        shippingRate: {
-          '@type': 'MonetaryAmount',
-          value: '0.00',
-          currency: 'GBP',
-        },
-        shippingDestination: {
-          '@type': 'DefinedRegion',
-          addressCountry: 'GB',
-        },
-        deliveryTime: {
-          '@type': 'ShippingDeliveryTime',
-          handlingTime: {
-            '@type': 'QuantitativeValue',
-            minValue: 0,
-            maxValue: 1,
-            unitCode: 'DAY',
-          },
-          transitTime: {
-            '@type': 'QuantitativeValue',
-            minValue: 0,
-            maxValue: 3,
-            unitCode: 'DAY',
-          },
-        },
-      },
-    },
-    aggregateRating: {
-      '@type': 'AggregateRating',
-      ratingValue: '4.6',
-      reviewCount: '90',
-      bestRating: '5',
-      worstRating: '1',
-    },
-  };
+  // 1. Schema.org Product Structured Data (omits Offer.price when hidePriceTable is enabled)
+  const productSchema = getProductSchema(product, {
+    baseUrl,
+    canonicalUrl,
+    productImages,
+  });
 
   // 2. Schema.org BreadcrumbList Structured Data
   const breadcrumbSchema = {

@@ -13,6 +13,7 @@ import {
   ProductImportResult,
 } from './types';
 import { cleanOptionDisplayName, resolveTurnaroundPercentages } from './pricingEngine';
+import { isValidHttpsUrl } from './signToday';
 import { slugify } from './utils';
 
 /**
@@ -189,6 +190,22 @@ export function validateProductImport(
     // 7. Price Matrix validation (Process 2)
     if (rawProd.priceMatrix) {
       validatePriceMatrix(rawProd.priceMatrix, prodErrors);
+    }
+
+    // 8. Hidden-price CTA & Sign Today URL validation
+    if (rawProd.hiddenPriceCta !== undefined && rawProd.hiddenPriceCta !== '') {
+      if (!['whatsapp', 'signtoday', 'both'].includes(rawProd.hiddenPriceCta)) {
+        prodErrors.push(
+          `Invalid hiddenPriceCta "${rawProd.hiddenPriceCta}". Must be "whatsapp", "signtoday", or "both".`
+        );
+      }
+    }
+    if (rawProd.signTodayUrl !== undefined && rawProd.signTodayUrl !== null && String(rawProd.signTodayUrl).trim() !== '') {
+      if (typeof rawProd.signTodayUrl !== 'string' || !isValidHttpsUrl(rawProd.signTodayUrl)) {
+        prodErrors.push(
+          `Invalid signTodayUrl "${rawProd.signTodayUrl}". Must be a valid https:// URL.`
+        );
+      }
     }
 
     if (prodErrors.length > 0) {

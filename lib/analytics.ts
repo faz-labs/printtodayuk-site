@@ -11,6 +11,7 @@ export type ConversionEventName =
   | 'generate_lead'
   | 'phone_click'
   | 'whatsapp_click'
+  | 'signtoday_click'
   | 'directions_click'
   | 'click_call'
   | 'click_whatsapp'
