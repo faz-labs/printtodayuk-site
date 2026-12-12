@@ -1,7 +1,22 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  serverExternalPackages: ['firebase-admin', '@google-cloud/firestore'],
+  poweredByHeader: false,
+  compress: true,
+  productionBrowserSourceMaps: false,
+  serverExternalPackages: [
+    'firebase-admin',
+    '@google-cloud/firestore',
+    '@aws-sdk/client-s3',
+    '@aws-sdk/s3-request-presigner',
+    'nodemailer',
+  ],
+  experimental: {
+    optimizePackageImports: ['@phosphor-icons/react', 'framer-motion'],
+  },
+  outputFileTracingExcludes: {
+    '*': ['./public/videos/**', './tests/**', './.git/**', '**/*.map'],
+  },
   images: {
     unoptimized: true,
     remotePatterns: [
@@ -14,6 +29,26 @@ const nextConfig = {
         hostname: '**',
       },
     ],
+  },
+  async headers() {
+    return [
+      {
+        source: '/(.*)',
+        headers: [
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+          { key: 'X-XSS-Protection', value: '1; mode=block' },
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+        ],
+      },
+      {
+        source: '/images/:path*',
+        headers: [
+          { key: 'Cache-Control', value: 'public, max-age=31536000, immutable' },
+        ],
+      },
+    ];
   },
   async rewrites() {
     return [

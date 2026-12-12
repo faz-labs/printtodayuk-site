@@ -160,7 +160,7 @@ function saveLocalInquiries(inquiries: Inquiry[]) {
 
 let memoryProducts: { data: Product[]; timestamp: number } | null = null;
 const memoryPricingCache: Map<string, { data: { variantQuantityTiers?: Record<string, QuantityTier[]>; priceMatrix?: PriceMatrixConfig }; timestamp: number }> = new Map();
-const MEMORY_CACHE_TTL_MS = 60 * 1000; // 60 seconds
+const MEMORY_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes (writes call invalidateProductsCache())
 
 export function invalidateProductsCache() {
   memoryProducts = null;

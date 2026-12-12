@@ -10,7 +10,15 @@ import { WhyChooseUsSection } from '@/components/storefront/WhyChooseUsSection';
 import { NewsletterSection } from '@/components/storefront/NewsletterSection';
 import { AeoQuickAnswer } from '@/components/storefront/AeoQuickAnswer';
 import { AeoFaqSection } from '@/components/storefront/AeoFaqSection';
-import { getLandingSections, getProducts, getHeroSlides, getCategories, getReviews } from '@/lib/db';
+import {
+  getCachedLandingSections,
+  getCachedProducts,
+  getCachedHeroSlides,
+  getCachedCategories,
+  getCachedReviews,
+  toProductCardSummary,
+  toNavCategorySummary,
+} from '@/lib/serverCache';
 import {
   HOMEPAGE_AEO_FAQS,
   SOCIAL_SAME_AS_URLS,
@@ -19,9 +27,8 @@ import {
   getPrintShopLocalBusinessSchema,
 } from '@/lib/geo-aeo-schemas';
 
-// Revalidate homepage every 60 seconds (ISR) to cache static HTML on Edge CDN
-// Drastically cuts Vercel serverless function invocations & Fluid Active CPU usage
-export const revalidate = 60;
+// Revalidate homepage every 30 minutes (ISR); CMS edits trigger on-demand revalidation
+export const revalidate = 1800;
 
 export const metadata: Metadata = {
   title: 'Same-Day Printing London | Print Today UK',
@@ -104,13 +111,16 @@ const LOCAL_BUSINESS_SCHEMA = {
 };
 
 export default async function HomePage() {
-  const [initialSections, initialProducts, initialHeroSlides, initialCategories, initialReviews] = await Promise.all([
-    getLandingSections().catch(() => []),
-    getProducts().catch(() => []),
-    getHeroSlides().catch(() => []),
-    getCategories().catch(() => []),
-    getReviews().catch(() => []),
+  const [initialSections, rawProducts, initialHeroSlides, rawCategories, initialReviews] = await Promise.all([
+    getCachedLandingSections(),
+    getCachedProducts(),
+    getCachedHeroSlides(),
+    getCachedCategories(),
+    getCachedReviews(),
   ]);
+
+  const initialProducts = rawProducts.map(toProductCardSummary);
+  const initialCategories = rawCategories.map(toNavCategorySummary);
 
   const faqSchema = getFaqSchema(HOMEPAGE_AEO_FAQS);
   const howToSchema = getHowToOrderSchema();

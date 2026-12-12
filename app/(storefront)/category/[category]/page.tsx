@@ -1,12 +1,16 @@
 import React from 'react';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { getCategories, getProducts } from '@/lib/db';
+import {
+  getCachedCategories,
+  getCachedProducts,
+  toProductCardSummary,
+  toNavCategorySummary,
+} from '@/lib/serverCache';
 import { CategoryClient } from '@/components/storefront/CategoryClient';
 
-// Revalidate category pages every 5 minutes (ISR) to cache static HTML on Edge CDN
-// Drastically cuts Vercel serverless function invocations & Fluid Active CPU usage
-export const revalidate = 300;
+// Revalidate category pages hourly (ISR); admin updates trigger on-demand revalidation
+export const revalidate = 3600;
 
 interface CategoryPageProps {
   params: Promise<{ category: string }>;
@@ -93,7 +97,7 @@ const CATEGORY_METADATA_MAP: Record<string, { title: string; description: string
 export async function generateMetadata({ params }: CategoryPageProps): Promise<Metadata> {
   const { category } = await params;
   const decodedCategory = decodeURIComponent(category);
-  const categories = await getCategories().catch(() => []);
+  const categories = await getCachedCategories();
   const matched = categories.find((c) => c.name.toLowerCase() === decodedCategory.toLowerCase());
 
   if (!matched && decodedCategory.toLowerCase() !== 'printing') {
@@ -143,8 +147,8 @@ export default async function CategoryPage({ params }: CategoryPageProps) {
   const baseUrl = (process.env.NEXT_PUBLIC_SITE_URL || 'https://www.printtodayuk.com').replace(/\/+$/, '');
 
   const [prodsData, catsData] = await Promise.all([
-    getProducts().catch(() => []),
-    getCategories().catch(() => []),
+    getCachedProducts(),
+    getCachedCategories(),
   ]);
 
   const matchedCat = catsData.find(
@@ -204,8 +208,8 @@ export default async function CategoryPage({ params }: CategoryPageProps) {
       <CategoryClient
         categoryName={categoryName}
         initialCategoryConfig={matchedCat || null}
-        initialProducts={catProducts}
-        allCategories={cleanCats}
+        initialProducts={catProducts.map(toProductCardSummary)}
+        allCategories={cleanCats.map(toNavCategorySummary)}
       />
     </>
   );

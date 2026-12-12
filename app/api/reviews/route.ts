@@ -8,20 +8,44 @@ import {
 import { getReviews as getPublicReviews } from '@/lib/db';
 import { hasAdminSdkCredentials } from '@/lib/firebaseAdmin';
 import { checkRateLimit, logAdminAudit, verifyAdminAuth } from '@/lib/adminAuth';
-import { ReviewInput } from '@/lib/types';
+import { ReviewInput, ReviewItem } from '@/lib/types';
 
-export async function GET() {
+let reviewsMemoryCache: { data: ReviewItem[]; timestamp: number } | null = null;
+const REVIEWS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+export async function GET(req: NextRequest) {
   try {
+    const url = req?.url ? new URL(req.url) : null;
+    const isFresh = Boolean(url && (url.searchParams.has('fresh') || url.searchParams.has('t')));
+    const now = Date.now();
+    const cacheHeader = isFresh
+      ? 'no-store, no-cache, must-revalidate'
+      : 'public, s-maxage=1800, stale-while-revalidate=86400';
+
+    if (!isFresh && reviewsMemoryCache && now - reviewsMemoryCache.timestamp < REVIEWS_CACHE_TTL_MS) {
+      return NextResponse.json(
+        { success: true, reviews: reviewsMemoryCache.data },
+        { headers: { 'Cache-Control': cacheHeader } }
+      );
+    }
+
+    let reviews: ReviewItem[] | null = null;
     if (hasAdminSdkCredentials()) {
       try {
-        const reviews = await getServerReviews();
-        return NextResponse.json({ success: true, reviews });
+        reviews = await getServerReviews();
       } catch (adminErr) {
         console.warn('Admin SDK review fetch failed, falling back to public Firestore read:', adminErr);
       }
     }
-    const reviews = await getPublicReviews();
-    return NextResponse.json({ success: true, reviews });
+    if (!reviews) {
+      reviews = await getPublicReviews();
+    }
+
+    reviewsMemoryCache = { data: reviews, timestamp: now };
+    return NextResponse.json(
+      { success: true, reviews },
+      { headers: { 'Cache-Control': cacheHeader } }
+    );
   } catch (error: any) {
     return NextResponse.json(
       { success: false, error: error.message || 'Failed to fetch reviews' },
@@ -85,6 +109,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    reviewsMemoryCache = null;
     await logAdminAudit({
       action: 'create_reviews',
       identity: auth.identity,
@@ -137,6 +162,7 @@ export async function PUT(req: NextRequest) {
     }
 
     const updated = await updateReview(id, updates);
+    reviewsMemoryCache = null;
     await logAdminAudit({
       action: 'update_review',
       identity: auth.identity,
@@ -180,6 +206,7 @@ export async function DELETE(req: NextRequest) {
     }
 
     await deleteReview(id);
+    reviewsMemoryCache = null;
     await logAdminAudit({
       action: 'delete_review',
       identity: auth.identity,

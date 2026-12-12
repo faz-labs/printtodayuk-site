@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getLandingSections, getProducts, getCategories, invalidateLandingSectionsCache } from '@/lib/db';
+import { toNavCategorySummary, toProductCardSummary } from '@/lib/serverCache';
 import { verifyAdminAuth, checkRateLimit } from '@/lib/adminAuth';
 import { DynamicSection, Product, CategoryConfig } from '@/lib/types';
 
@@ -13,7 +14,7 @@ interface CachedPayload {
 }
 
 let memoryCache: CachedPayload | null = null;
-const CACHE_TTL_MS = 5 * 1000; // 5 seconds max for snappy real-time updates
+const CACHE_TTL_MS = 60 * 1000; // 60 seconds in-memory cache; admin POST invalidates immediately
 
 export async function POST(request: NextRequest) {
   const auth = await verifyAdminAuth(request);
@@ -39,7 +40,7 @@ export async function GET(req: NextRequest) {
   const url = new URL(req.url);
   const isFreshRequested = url.searchParams.has('t') || url.searchParams.has('fresh');
 
-  // 1. Serve from short-lived memory cache if fresh and not explicitly bypassed
+  // 1. Serve from in-memory cache if fresh and not explicitly bypassed
   if (!isFreshRequested && memoryCache && now - memoryCache.timestamp < CACHE_TTL_MS) {
     return NextResponse.json(
       {
@@ -50,19 +51,22 @@ export async function GET(req: NextRequest) {
       },
       {
         headers: {
-          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=1800',
         },
       }
     );
   }
 
-  // 2. Refresh from Firestore/Database
+  // 2. Refresh from Firestore/Database with slimmed payloads to cut Fast Origin Transfers
   try {
-    const [sections, products, categories] = await Promise.all([
+    const [sections, rawProducts, rawCategories] = await Promise.all([
       getLandingSections().catch(() => []),
       getProducts().catch(() => []),
       getCategories().catch(() => []),
     ]);
+
+    const products = rawProducts.map(toProductCardSummary);
+    const categories = rawCategories.map(toNavCategorySummary);
 
     memoryCache = {
       sections,
@@ -80,7 +84,9 @@ export async function GET(req: NextRequest) {
       },
       {
         headers: {
-          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'Cache-Control': isFreshRequested
+            ? 'no-store, no-cache, must-revalidate'
+            : 'public, s-maxage=300, stale-while-revalidate=1800',
         },
       }
     );

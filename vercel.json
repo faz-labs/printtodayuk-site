@@ -1,0 +1,58 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["lhr1"],
+  "functions": {
+    "app/api/branding/route.ts": {
+      "memory": 512,
+      "maxDuration": 15
+    },
+    "app/api/contact/route.ts": {
+      "memory": 512,
+      "maxDuration": 15
+    },
+    "app/api/inquiries/route.ts": {
+      "memory": 512,
+      "maxDuration": 15
+    },
+    "app/api/landing-data/route.ts": {
+      "memory": 512,
+      "maxDuration": 15
+    },
+    "app/api/reviews/route.ts": {
+      "memory": 512,
+      "maxDuration": 15
+    },
+    "app/api/upload/presign/route.ts": {
+      "memory": 512,
+      "maxDuration": 15
+    },
+    "app/api/upload-order/route.ts": {
+      "memory": 512,
+      "maxDuration": 15
+    },
+    "app/api/reviews/sync-google/route.ts": {
+      "memory": 512,
+      "maxDuration": 30
+    },
+    "app/api/reviews/sync-trustpilot/route.ts": {
+      "memory": 512,
+      "maxDuration": 30
+    },
+    "app/api/upload/route.ts": {
+      "memory": 512,
+      "maxDuration": 30
+    },
+    "app/api/admin/products/route.ts": {
+      "memory": 1024,
+      "maxDuration": 60
+    },
+    "app/api/admin/products/bulk-price/route.ts": {
+      "memory": 1024,
+      "maxDuration": 60
+    },
+    "app/api/admin/scrape-route1/route.ts": {
+      "memory": 1024,
+      "maxDuration": 60
+    }
+  }
+}

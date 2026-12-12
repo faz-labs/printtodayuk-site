@@ -18,6 +18,9 @@ const DEFAULT_BRANDING: SiteBranding = {
   logoAlt: 'Print Today UK',
 };
 
+let brandingMemoryCache: { data: SiteBranding; timestamp: number } | null = null;
+const BRANDING_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
 function safeRevalidateLayout() {
   try {
     revalidatePath('/', 'layout');
@@ -26,8 +29,26 @@ function safeRevalidateLayout() {
   }
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
+    const url = request?.url ? new URL(request.url) : null;
+    const isFresh = Boolean(url && (url.searchParams.has('fresh') || url.searchParams.has('t')));
+    const now = Date.now();
+
+    if (!isFresh && brandingMemoryCache && now - brandingMemoryCache.timestamp < BRANDING_CACHE_TTL_MS) {
+      return NextResponse.json(
+        {
+          success: true,
+          branding: brandingMemoryCache.data,
+        },
+        {
+          headers: {
+            'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=3600',
+          },
+        }
+      );
+    }
+
     let branding: SiteBranding | null = null;
     if (hasAdminSdkCredentials()) {
       try {
@@ -40,17 +61,22 @@ export async function GET() {
       branding = await getPublicSiteBranding().catch(() => null);
     }
 
+    const resolvedBranding: SiteBranding = {
+      ...DEFAULT_BRANDING,
+      ...(branding || {}),
+    };
+    brandingMemoryCache = { data: resolvedBranding, timestamp: now };
+
     return NextResponse.json(
       {
         success: true,
-        branding: {
-          ...DEFAULT_BRANDING,
-          ...(branding || {}),
-        },
+        branding: resolvedBranding,
       },
       {
         headers: {
-          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'Cache-Control': isFresh
+            ? 'no-store, no-cache, must-revalidate'
+            : 'public, s-maxage=300, stale-while-revalidate=3600',
         },
       }
     );
@@ -109,6 +135,7 @@ export async function PUT(request: NextRequest) {
       updatedBy: auth.identity,
     });
 
+    brandingMemoryCache = null;
     safeRevalidateLayout();
 
     await logAdminAudit({
@@ -156,6 +183,7 @@ export async function DELETE(request: NextRequest) {
       updatedBy: auth.identity,
     });
 
+    brandingMemoryCache = null;
     safeRevalidateLayout();
 
     await logAdminAudit({

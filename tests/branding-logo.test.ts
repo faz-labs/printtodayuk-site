@@ -45,7 +45,7 @@ describe('CMS Website Logo & Branding Settings', () => {
 
   test('GET /api/branding returns public branding JSON with defaults', async () => {
     const { GET } = await import('@/app/api/branding/route');
-    const res = await GET();
+    const res = await GET(new NextRequest('http://localhost:3000/api/branding'));
     assert.equal(res.status, 200);
 
     const data = await res.json();

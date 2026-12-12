@@ -4,7 +4,7 @@ import { ClothingClient } from '@/components/storefront/ClothingClient';
 import { AeoQuickAnswer } from '@/components/storefront/AeoQuickAnswer';
 import { getFaqSchema } from '@/lib/geo-aeo-schemas';
 
-export const revalidate = 300; // 5-minute ISR cache
+export const revalidate = 3600; // 1-hour ISR cache
 
 export const metadata: Metadata = {
   title: 'Custom T-Shirts & Hoodies London | Same Day Printing | Print Today UK',

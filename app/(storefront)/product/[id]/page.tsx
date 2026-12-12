@@ -1,13 +1,16 @@
 import React from 'react';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { getProductById, getProducts } from '@/lib/db';
+import {
+  getCachedProductById,
+  getCachedProducts,
+  toProductCardSummary,
+} from '@/lib/serverCache';
 import { SOCIAL_SAME_AS_URLS, getProductSchema } from '@/lib/geo-aeo-schemas';
 import { ProductDetailClient } from '@/components/storefront/ProductDetailClient';
 
-// Revalidate product pages every 5 minutes (ISR) to cache static HTML on Edge CDN
-// Drastically cuts Vercel serverless function invocations & Fluid Active CPU usage
-export const revalidate = 300;
+// Revalidate product pages hourly (ISR); admin price/product edits trigger on-demand revalidation
+export const revalidate = 3600;
 
 interface PageProps {
   params: Promise<{ id: string }>;
@@ -98,7 +101,7 @@ const PRIORITY_PRODUCT_META: Record<string, { title: string; description: string
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { id } = await params;
-  const product = await getProductById(id).catch(() => null);
+  const product = await getCachedProductById(id);
   const baseUrl = (process.env.NEXT_PUBLIC_SITE_URL || 'https://www.printtodayuk.com').replace(/\/+$/, '');
 
   if (!product) {
@@ -195,16 +198,26 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 
 export default async function ProductDetailPage({ params }: PageProps) {
   const { id } = await params;
-  const product = await getProductById(id).catch(() => null);
+  const [product, allProducts] = await Promise.all([
+    getCachedProductById(id),
+    getCachedProducts(),
+  ]);
   const baseUrl = (process.env.NEXT_PUBLIC_SITE_URL || 'https://www.printtodayuk.com').replace(/\/+$/, '');
 
   if (!product) {
     notFound();
   }
 
-  const relatedProducts = (await getProducts(product.category).catch(() => []))
-    .filter((p) => p.id !== product.id && p.slug !== product.slug)
-    .slice(0, 4);
+  const targetCategory = (product.category || '').toLowerCase().trim();
+  const relatedProducts = allProducts
+    .filter(
+      (p) =>
+        p.id !== product.id &&
+        p.slug !== product.slug &&
+        (p.category || '').toLowerCase().trim() === targetCategory
+    )
+    .slice(0, 4)
+    .map(toProductCardSummary);
 
   const slugOrId = product.slug || product.id || id;
   const canonicalUrl = `${baseUrl}/product/${encodeURIComponent(slugOrId)}`;

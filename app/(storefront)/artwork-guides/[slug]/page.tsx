@@ -17,18 +17,18 @@ import {
   Printer,
   Sparkle,
 } from '@phosphor-icons/react/dist/ssr';
-import { getArtworkGuideBySlug, getArtworkGuides } from '@/lib/db';
+import { getCachedArtworkGuideBySlug, getCachedArtworkGuides } from '@/lib/serverCache';
 
 interface GuidePageProps {
   params: Promise<{ slug: string }>;
 }
 
-// Revalidate individual artwork guide every 10 minutes (ISR)
-export const revalidate = 600;
+// Revalidate individual artwork guide every 6 hours (ISR)
+export const revalidate = 21600;
 
 export async function generateMetadata({ params }: GuidePageProps): Promise<Metadata> {
   const { slug } = await params;
-  const guide = await getArtworkGuideBySlug(slug);
+  const guide = await getCachedArtworkGuideBySlug(slug);
 
   if (!guide) {
     return {
@@ -62,14 +62,14 @@ export async function generateMetadata({ params }: GuidePageProps): Promise<Meta
 
 export default async function ArtworkGuideDetailPage({ params }: GuidePageProps) {
   const { slug } = await params;
-  const guide = await getArtworkGuideBySlug(slug);
+  const guide = await getCachedArtworkGuideBySlug(slug);
 
   if (!guide) {
     notFound();
   }
 
   // Fetch related guides
-  const allGuides = await getArtworkGuides(false);
+  const allGuides = await getCachedArtworkGuides(false);
   const otherGuides = allGuides.filter((g) => g.id !== guide.id).slice(0, 3);
 
   const formattedDate = guide.updatedAt

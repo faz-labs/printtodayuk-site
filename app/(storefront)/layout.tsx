@@ -7,9 +7,13 @@ import { CallMeModal } from '@/components/storefront/CallMeModal';
 import { FloatingWhatsApp } from '@/components/storefront/FloatingWhatsApp';
 import { SnowfallOverlay } from '@/components/storefront/SnowfallOverlay';
 
-import { getCategories, getProducts, getSiteBranding as getClientSiteBranding } from '@/lib/db';
-import { getSiteBranding as getServerSiteBranding } from '@/lib/db.server';
-import { hasAdminSdkCredentials } from '@/lib/firebaseAdmin';
+import {
+  getCachedCategories,
+  getCachedProducts,
+  getCachedSiteBranding,
+  toNavCategorySummary,
+  toNavProductSummary,
+} from '@/lib/serverCache';
 
 export default async function StorefrontLayout({
   children,
@@ -17,20 +21,21 @@ export default async function StorefrontLayout({
   children: React.ReactNode;
 }) {
   const [categories, products, initialBranding] = await Promise.all([
-    getCategories().catch(() => []),
-    getProducts().catch(() => []),
-    hasAdminSdkCredentials()
-      ? getServerSiteBranding().catch(() => null)
-      : getClientSiteBranding().catch(() => null),
+    getCachedCategories(),
+    getCachedProducts(),
+    getCachedSiteBranding(),
   ]);
+
+  const navCategories = categories.map(toNavCategorySummary);
+  const navProducts = products.map(toNavProductSummary);
 
   return (
     <CallMeProvider>
       <div className="flex min-h-screen flex-col bg-slate-50 relative">
         <TopBar />
         <Navbar
-          initialCategories={categories}
-          initialProducts={products}
+          initialCategories={navCategories}
+          initialProducts={navProducts}
           initialBranding={initialBranding}
         />
         <main className="flex-1">{children}</main>

@@ -8,16 +8,13 @@ import { CategoryConfig } from '@/lib/types';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
-function safeRevalidateStorefront(slugs: string[]) {
+function safeRevalidateStorefront() {
   try {
-    revalidatePath('/', 'layout');
+    revalidatePath('/');
     revalidatePath('/all-products');
     revalidatePath('/clothing');
     revalidatePath('/category/[category]', 'page');
     revalidatePath('/product/[id]', 'page');
-    for (const slug of slugs.slice(0, 60)) {
-      revalidatePath(`/product/${slug}`);
-    }
   } catch {
     // Incremental cache isn't active during isolated node unit tests
   }
@@ -196,7 +193,7 @@ export async function POST(request: NextRequest) {
     });
 
     if (!dryRun && !skipRevalidate && result.updatedCount > 0) {
-      safeRevalidateStorefront(result.items.map((i) => i.slug).filter(Boolean));
+      safeRevalidateStorefront();
     }
 
     if (!skipRevalidate || result.failedCount > 0) {

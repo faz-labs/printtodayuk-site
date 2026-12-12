@@ -147,19 +147,22 @@ export function Navbar({
   }, []);
 
   useEffect(() => {
-    async function loadData() {
-      try {
-        const [cats, prods] = await Promise.all([
-          getCategories(),
-          getProducts(),
-        ]);
-        setCategories(cats);
-        setProducts(prods);
-      } catch (err) {
-        console.error('Failed to load navbar data:', err);
+    // Only fetch on mount if SSR did not supply initial data
+    if (initialCategories.length === 0 || initialProducts.length === 0) {
+      async function loadData() {
+        try {
+          const [cats, prods] = await Promise.all([
+            initialCategories.length === 0 ? getCategories() : Promise.resolve(initialCategories),
+            initialProducts.length === 0 ? getProducts() : Promise.resolve(initialProducts),
+          ]);
+          setCategories(cats);
+          setProducts(prods);
+        } catch (err) {
+          console.error('Failed to load navbar data:', err);
+        }
       }
+      loadData();
     }
-    loadData();
 
     // Cross-tab synchronization
     const handleStorage = (e: StorageEvent) => {

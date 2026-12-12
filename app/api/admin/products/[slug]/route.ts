@@ -46,7 +46,7 @@ export async function PUT(request: NextRequest, { params }: RouteProps) {
     const updated = await updateProduct(existing.id || existing.slug, updates);
 
     try {
-      revalidatePath('/', 'layout');
+      revalidatePath('/');
       revalidatePath('/all-products');
       revalidatePath('/category/[category]', 'page');
       revalidatePath(`/product/${decodedSlug}`);

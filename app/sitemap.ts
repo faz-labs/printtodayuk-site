@@ -1,7 +1,7 @@
 import type { MetadataRoute } from 'next';
 import { getCategories, getProducts } from '@/lib/db';
 
-export const revalidate = 3600; // Cache and revalidate hourly
+export const revalidate = 21600; // Cache and revalidate every 6 hours
 
 function parseSafeDate(val: any): Date {
   if (!val) return new Date();

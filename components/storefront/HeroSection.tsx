@@ -40,24 +40,24 @@ export function HeroSection({ categoryType, initialSlides }: HeroSectionProps) {
   const [isPaused, setIsPaused] = useState(false);
   const [direction, setDirection] = useState<1 | -1>(1);
 
-  // Load hero slides from CMS/database and listen for live updates
+  // Load hero slides from CMS/database only if SSR had no initial slides, and listen for live updates
   useEffect(() => {
     if (!initialSlides || initialSlides.length === 0) {
       const local = getLocalHeroSlides();
       if (local && local.length > 0) setSlides(local);
-    }
 
-    async function load() {
-      try {
-        const data = await getHeroSlides();
-        if (data && data.length > 0) {
-          setSlides(data);
+      async function load() {
+        try {
+          const data = await getHeroSlides();
+          if (data && data.length > 0) {
+            setSlides(data);
+          }
+        } catch (err) {
+          console.error('Failed to load hero slides:', err);
         }
-      } catch (err) {
-        console.error('Failed to load hero slides:', err);
       }
+      load();
     }
-    load();
 
     const handleStorage = (e: StorageEvent) => {
       if (e.key === 'print_today_hero_slides') {

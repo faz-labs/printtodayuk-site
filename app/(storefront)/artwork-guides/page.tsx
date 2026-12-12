@@ -1,9 +1,9 @@
 import { Metadata } from 'next';
-import { getArtworkGuides } from '@/lib/db';
+import { getCachedArtworkGuides } from '@/lib/serverCache';
 import { ArtworkGuidesClient } from '@/components/storefront/ArtworkGuidesClient';
 
-// Revalidate artwork guides every 10 minutes (ISR)
-export const revalidate = 600;
+// Revalidate artwork guides every 6 hours (ISR)
+export const revalidate = 21600;
 
 export const metadata: Metadata = {
   title: 'Artwork Hub & Technical Print Guides | Print Today London',
@@ -33,7 +33,7 @@ export const metadata: Metadata = {
 };
 
 export default async function ArtworkGuidesPage() {
-  const guides = await getArtworkGuides(false);
+  const guides = await getCachedArtworkGuides(false);
 
   return <ArtworkGuidesClient initialGuides={guides} />;
 }

@@ -14,15 +14,39 @@ const DEFAULT_BRANDING: SiteBranding = {
   logoAlt: 'Print Today UK',
 };
 
+let clientBrandingCache: SiteBranding | null = null;
+let inFlightBrandingRequest: Promise<SiteBranding | null> | null = null;
+
+function fetchBrandingOnce(): Promise<SiteBranding | null> {
+  if (clientBrandingCache) return Promise.resolve(clientBrandingCache);
+  if (!inFlightBrandingRequest) {
+    inFlightBrandingRequest = fetch('/api/branding')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const resolved = data?.branding ? { ...DEFAULT_BRANDING, ...data.branding } : null;
+        if (resolved) clientBrandingCache = resolved;
+        return resolved;
+      })
+      .catch(() => null)
+      .finally(() => {
+        inFlightBrandingRequest = null;
+      });
+  }
+  return inFlightBrandingRequest;
+}
+
 export function useSiteBranding(initialBranding?: SiteBranding | null): SiteBranding {
+  const hasServerBranding = Boolean(initialBranding);
   const [branding, setBranding] = useState<SiteBranding>(() => ({
     ...DEFAULT_BRANDING,
-    ...(initialBranding || {}),
+    ...(initialBranding || clientBrandingCache || {}),
   }));
 
   useEffect(() => {
     if (initialBranding) {
-      setBranding({ ...DEFAULT_BRANDING, ...initialBranding });
+      const merged = { ...DEFAULT_BRANDING, ...initialBranding };
+      clientBrandingCache = merged;
+      setBranding(merged);
     }
   }, [initialBranding]);
 
@@ -31,24 +55,29 @@ export function useSiteBranding(initialBranding?: SiteBranding | null): SiteBran
 
     const cached = getLocalSiteBranding();
     if (cached && (cached.updatedAt || 0) > (initialBranding?.updatedAt || 0)) {
-      setBranding({ ...DEFAULT_BRANDING, ...cached });
+      const merged = { ...DEFAULT_BRANDING, ...cached };
+      clientBrandingCache = merged;
+      setBranding(merged);
     }
 
-    fetch('/api/branding', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (active && data?.branding) {
-          setBranding({ ...DEFAULT_BRANDING, ...data.branding });
+    // Only call /api/branding when SSR did not supply initialBranding.
+    // Eliminates 2 redundant dynamic serverless function invocations on every storefront page load.
+    if (!hasServerBranding) {
+      fetchBrandingOnce().then((resolved) => {
+        if (active && resolved) {
+          setBranding(resolved);
         }
-      })
-      .catch(() => {});
+      });
+    }
 
     const handleStorage = (e: StorageEvent) => {
       if (e.key !== SITE_BRANDING_STORAGE_KEY) return;
       try {
         const parsed = e.newValue ? JSON.parse(e.newValue) : null;
         if (parsed && typeof parsed === 'object') {
-          setBranding({ ...DEFAULT_BRANDING, ...parsed });
+          const merged = { ...DEFAULT_BRANDING, ...parsed };
+          clientBrandingCache = merged;
+          setBranding(merged);
         }
       } catch {}
     };
@@ -56,7 +85,9 @@ export function useSiteBranding(initialBranding?: SiteBranding | null): SiteBran
     const handleLocalUpdate = (e: Event) => {
       const customEvent = e as CustomEvent<SiteBranding>;
       if (customEvent.detail) {
-        setBranding({ ...DEFAULT_BRANDING, ...customEvent.detail });
+        const merged = { ...DEFAULT_BRANDING, ...customEvent.detail };
+        clientBrandingCache = merged;
+        setBranding(merged);
       }
     };
 
@@ -67,7 +98,7 @@ export function useSiteBranding(initialBranding?: SiteBranding | null): SiteBran
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener(SITE_BRANDING_UPDATED_EVENT, handleLocalUpdate);
     };
-  }, [initialBranding?.updatedAt]);
+  }, [hasServerBranding, initialBranding?.updatedAt]);
 
   return branding;
 }
