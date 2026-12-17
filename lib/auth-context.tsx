@@ -55,6 +55,42 @@ export async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<
   }
 }
 
+/**
+ * Performs an authenticated CMS fetch with automatic one-time token force-refresh on 401.
+ */
+export async function fetchWithAdminAuth(
+  input: string,
+  init: RequestInit = {}
+): Promise<Response> {
+  let authHeaders = await getAdminAuthHeaders(false);
+  if (!authHeaders.Authorization) {
+    authHeaders = await getAdminAuthHeaders(true);
+  }
+
+  let res = await fetch(input, {
+    ...init,
+    headers: {
+      ...(init.headers || {}),
+      ...authHeaders,
+    },
+  });
+
+  if (res.status === 401) {
+    const refreshed = await getAdminAuthHeaders(true);
+    if (refreshed.Authorization) {
+      res = await fetch(input, {
+        ...init,
+        headers: {
+          ...(init.headers || {}),
+          ...refreshed,
+        },
+      });
+    }
+  }
+
+  return res;
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AdminUser | null>(null);
   const [loading, setLoading] = useState(true);

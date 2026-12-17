@@ -143,7 +143,14 @@ export async function getAdminApp(): Promise<App> {
 
 export async function getAdminDb(): Promise<Firestore> {
   const app = await getAdminApp();
-  const { getFirestore } = await import('firebase-admin/firestore');
+  let getFirestore: typeof import('firebase-admin/firestore').getFirestore;
+  try {
+    ({ getFirestore } = await import('firebase-admin/firestore'));
+  } catch (loadErr: any) {
+    const loadMsg = `Firebase Admin module load failed: ${loadErr?.message || 'unable to import firebase-admin/firestore'}`;
+    console.error(loadMsg);
+    throw new Error(loadMsg);
+  }
   const dbId = stripQuotesAndComma(process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID);
   return dbId && dbId !== '(default)'
     ? getFirestore(app, dbId)
@@ -157,6 +164,13 @@ export async function getAdminFieldValue(): Promise<typeof FirestoreFieldValue> 
 
 export async function getAdminAuth(): Promise<Auth> {
   const app = await getAdminApp();
-  const { getAuth } = await import('firebase-admin/auth');
+  let getAuth: typeof import('firebase-admin/auth').getAuth;
+  try {
+    ({ getAuth } = await import('firebase-admin/auth'));
+  } catch (loadErr: any) {
+    const loadMsg = `Firebase Admin module load failed: ${loadErr?.message || 'unable to import firebase-admin/auth'}`;
+    console.error(loadMsg);
+    throw new Error(loadMsg);
+  }
   return getAuth(app);
 }

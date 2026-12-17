@@ -144,13 +144,17 @@ export async function verifyAdminCredentials(
     } catch (err: any) {
       const msg = String(err?.message || '');
       const code = String(err?.code || '');
-      if (msg.includes('Firebase Admin init failed')) {
+      if (
+        msg.includes('Firebase Admin init failed') ||
+        msg.includes('Firebase Admin module load failed')
+      ) {
         console.warn('Admin token verification unavailable:', msg);
         return {
           authenticated: false,
           identity: 'anonymous',
-          error:
-            'Unauthorized: Server Firebase Admin SDK initialization failed (verify FIREBASE_ADMIN_* environment variables match this Firebase project).',
+          error: msg.includes('module load failed')
+            ? 'Unauthorized: Server Firebase Admin SDK failed to load on this runtime.'
+            : 'Unauthorized: Server Firebase Admin SDK initialization failed (verify FIREBASE_ADMIN_* environment variables match this Firebase project).',
         };
       }
       if (/aud|project|issuer/i.test(msg)) {

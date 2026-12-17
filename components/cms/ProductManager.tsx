@@ -1178,14 +1178,21 @@ export function ProductManager({
                       {/* Actions */}
                       <td className="py-3.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
-                          <Link
-                            href={`/product/${product.slug || product.id}`}
+                          <a
+                            href={
+                              typeof window !== 'undefined' &&
+                              (window.location.hostname.startsWith('cms.') ||
+                                window.location.hostname.startsWith('admin.'))
+                                ? `https://www.printtodayuk.com/product/${product.slug || product.id}`
+                                : `/product/${product.slug || product.id}`
+                            }
                             target="_blank"
+                            rel="noopener noreferrer"
                             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
                             title="View on Storefront"
                           >
                             <ArrowSquareOut weight="bold" className="h-4 w-4" />
-                          </Link>
+                          </a>
 
                           <button
                             type="button"

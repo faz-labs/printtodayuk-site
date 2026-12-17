@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { HeroSlide } from '@/lib/types';
 import { getHeroSlides, saveHeroSlides } from '@/lib/db';
-import { getAdminAuthHeaders } from '@/lib/auth-context';
+import { fetchWithAdminAuth } from '@/lib/auth-context';
 import { moveArrayItem } from '@/lib/utils';
 import {
   Images,
@@ -96,9 +96,8 @@ export function HeroBannerManager() {
       const optimized = await convertAndOptimizeImage(file);
       const formData = new FormData();
       formData.append('file', optimized);
-      const res = await fetch('/api/upload', {
+      const res = await fetchWithAdminAuth('/api/upload', {
         method: 'POST',
-        headers: await getAdminAuthHeaders(),
         body: formData,
       });
 

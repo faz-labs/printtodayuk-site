@@ -14,7 +14,7 @@ import {
   Link as LinkIcon,
 } from '@phosphor-icons/react';
 import { convertAndOptimizeImage } from '@/lib/image-optimizer';
-import { getAdminAuthHeaders, useAuth } from '@/lib/auth-context';
+import { fetchWithAdminAuth, useAuth } from '@/lib/auth-context';
 
 interface MultiImageUploaderProps {
   images: string[];
@@ -47,9 +47,7 @@ export function MultiImageUploader({
     if (!user) return;
     async function checkStatus() {
       try {
-        const res = await fetch('/api/upload', {
-          headers: await getAdminAuthHeaders(),
-        });
+        const res = await fetchWithAdminAuth('/api/upload');
         if (res.ok) {
           const data = await res.json();
           setS3Status({
@@ -96,9 +94,8 @@ export function MultiImageUploader({
         formData.append('files', file);
       });
 
-      const response = await fetch('/api/upload', {
+      const response = await fetchWithAdminAuth('/api/upload', {
         method: 'POST',
-        headers: await getAdminAuthHeaders(),
         body: formData,
       });
 
